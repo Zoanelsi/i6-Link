@@ -8,12 +8,12 @@ using System.Windows.Forms;
 
 class CalibForm : Form
 {
-    static readonly Color Bg = Color.FromArgb(14, 18, 36), Panel = Color.FromArgb(24, 30, 56), Edge = Color.FromArgb(44, 54, 92);
-    static readonly Color Fg = Color.FromArgb(226, 232, 245), Dim = Color.FromArgb(128, 140, 175);
-    static readonly Color Cyan = Color.FromArgb(0, 225, 255), Orange = Color.FromArgb(255, 140, 30), Good = Color.FromArgb(60, 220, 130), Bad = Color.FromArgb(255, 85, 95);
+    static readonly Color Bg = Theme.Bg, Panel = Theme.Panel, Edge = Theme.Edge, Fg = Theme.Fg, Dim = Theme.Dim;
+    static readonly Color Cyan = Theme.Cyan, Orange = Theme.Orange, Good = Theme.Good, Bad = Theme.Bad;
+    float s = 1;   // dpi scale; painting is done in 96-dpi units
     static readonly string[] ChName = { "Крен", "Тангаж", "Газ", "Рысканье", "Тумблер A", "Тумблер B", "CH7", "CH8" };
 
-    readonly Font fTitle = new Font("Segoe UI Semibold", 15f), fText = new Font("Segoe UI", 10.5f), fSmall = new Font("Segoe UI", 9f), fVal = new Font("Segoe UI Semibold", 9.5f);
+    readonly Font fTitle = Theme.F(20, true), fText = Theme.F(14), fSmall = Theme.F(12), fVal = Theme.F(13, true);
     readonly Button next = new Button(), back = new Button(), cancel = new Button();
     readonly Timer timer = new Timer();
 
@@ -26,32 +26,32 @@ class CalibForm : Form
     public CalibForm()
     {
         Text = "Калибровка пульта";
-        ClientSize = new Size(600, 470);
+        using (var g = CreateGraphics()) s = g.DpiX / 96f;
+        ClientSize = new Size((int)(600 * s), (int)(470 * s));
         FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
         BackColor = Bg; DoubleBuffered = true;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
-        Style(next, "Начать", 150); Style(back, "Назад", 110); Style(cancel, "Отмена", 110);
-        next.BackColor = Color.FromArgb(0, 120, 150);
-        next.Location = new Point(ClientSize.Width - 24 - 150, ClientSize.Height - 24 - 36);
-        back.Location = new Point(next.Left - 10 - 110, next.Top);
-        cancel.Location = new Point(24, next.Top);
-        next.Click += (s, e) => Next();
-        back.Click += (s, e) => { if (step > 0) { step--; measuring = false; EnterStep(); } };
-        cancel.Click += (s, e) => Close();
+        Style(next, "Начать", 150, true); Style(back, "Назад", 110, false); Style(cancel, "Отмена", 110, false);
+        next.Location = new Point((int)(ClientSize.Width - 24 * s - next.Width), (int)(ClientSize.Height - 24 * s - next.Height));
+        back.Location = new Point((int)(next.Left - 10 * s - back.Width), next.Top);
+        cancel.Location = new Point((int)(24 * s), next.Top);
+        next.Click += (o, e) => Next();
+        back.Click += (o, e) => { if (step > 0) { step--; measuring = false; EnterStep(); } };
+        cancel.Click += (o, e) => Close();
         Controls.Add(next); Controls.Add(back); Controls.Add(cancel);
 
         Program.calibrating = true;
-        timer.Interval = 15; timer.Tick += (s, e) => Tick(); timer.Start();
+        timer.Interval = 15; timer.Tick += (o, e) => Tick(); timer.Start();
         EnterStep();
     }
 
-    void Style(Button b, string t, int w)
+    void Style(Button b, string t, int w, bool accent)
     {
-        b.Text = t; b.FlatStyle = FlatStyle.Flat; b.FlatAppearance.BorderColor = Edge;
-        b.BackColor = Panel; b.ForeColor = Fg; b.Font = fText; b.Size = new Size(w, 36); b.Cursor = Cursors.Hand;
+        b.Text = t; Theme.StyleButton(b, accent);
+        b.Font = new Font(Theme.FontName, 10.5f); b.Size = new Size((int)(w * s), (int)(36 * s));
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e) { timer.Stop(); Program.calibrating = false; base.OnFormClosed(e); }
@@ -137,7 +137,9 @@ class CalibForm : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-        int W = ClientSize.Width;
+        g.ScaleTransform(s, s);
+        using (var lg = new LinearGradientBrush(new PointF(0, 0), new PointF(0, ClientSize.Height / s), Theme.Bg2, Theme.Bg)) g.FillRectangle(lg, 0, 0, ClientSize.Width / s, ClientSize.Height / s);
+        int W = (int)(ClientSize.Width / s);
         // step dots
         string[] names = { "Начало", "Центр", "Стики", "Тумблеры", "Готово" };
         float sx = 24, sw = (W - 48) / 5f;
