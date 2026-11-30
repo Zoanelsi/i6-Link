@@ -26,6 +26,8 @@ class MainForm : Form
     readonly Timer timer = new Timer();
     readonly Button resetBtn = new Button();
     readonly CheckBox topBox = new CheckBox();
+    readonly ComboBox inputBox = new ComboBox();
+    readonly Label inputLabel = new Label();
     readonly Font fTitle = new Font("Segoe UI Semibold", 17f);
     readonly Font fSub = new Font("Segoe UI", 9f);
     readonly Font fLabel = new Font("Segoe UI", 9.5f);
@@ -48,19 +50,30 @@ class MainForm : Form
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); Icon = appIcon; } catch { }
 
-        resetBtn.Text = "Сброс калибровки";
+        resetBtn.Text = "Калибровка…";
         resetBtn.FlatStyle = FlatStyle.Flat;
         resetBtn.FlatAppearance.BorderColor = PanelEdge;
         resetBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(40, 50, 90);
         resetBtn.BackColor = Panel; resetBtn.ForeColor = Fg;
-        resetBtn.Font = fLabel; resetBtn.Size = new Size(160, 32);
+        resetBtn.Font = fLabel; resetBtn.Size = new Size(150, 32);
         resetBtn.Cursor = Cursors.Hand;
-        resetBtn.Click += (s, e) =>
-        {
-            if (MessageBox.Show(this, "Сбросить калибровку стиков?\nПосле сброса один раз проведите стиками по кругу до упора.", "FlySky FPV",
-                MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK) Program.ResetCalibration();
-        };
+        resetBtn.Click += (s, e) => { using (var f = new CalibForm()) f.ShowDialog(this); };
         Controls.Add(resetBtn);
+
+        // input picker: Auto + every recording input in Windows (refreshed each time it opens)
+        inputLabel.Text = "Вход:"; inputLabel.ForeColor = Dim; inputLabel.BackColor = Bg; inputLabel.Font = fLabel; inputLabel.AutoSize = true;
+        Controls.Add(inputLabel);
+        inputBox.DropDownStyle = ComboBoxStyle.DropDownList;
+        inputBox.FlatStyle = FlatStyle.Flat;
+        inputBox.BackColor = Panel; inputBox.ForeColor = Fg; inputBox.Font = fLabel; inputBox.Width = 300;
+        inputBox.DropDown += (s, e) => FillInputs();
+        inputBox.SelectionChangeCommitted += (s, e) =>
+        {
+            var d = inputBox.SelectedItem as WasapiCapture.Dev;
+            Program.SelectedInput = d == null || d.Id == null ? null : d.Id;
+        };
+        Controls.Add(inputBox);
+        FillInputs();
 
         topBox.Text = "Поверх всех окон";
         topBox.ForeColor = Dim; topBox.BackColor = Bg; topBox.Font = fLabel; topBox.AutoSize = true;
@@ -70,6 +83,12 @@ class MainForm : Form
         Resize += (s, e) => LayoutControls();
         LayoutControls();
 
+        if (Array.IndexOf(Environment.GetCommandLineArgs(), "--calib") >= 0)
+            Shown += (s, e) => BeginInvoke(new Action(() =>
+            {
+                try { using (var f = new CalibForm()) f.ShowDialog(this); }
+                catch (Exception ex) { System.IO.File.WriteAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "error.txt"), ex.ToString()); }
+            }));
         timer.Interval = 15;
         timer.Tick += (s, e) => Invalidate();
         timer.Start();
@@ -77,8 +96,25 @@ class MainForm : Form
 
     void LayoutControls()
     {
-        resetBtn.Location = new Point(ClientSize.Width - resetBtn.Width - 24, ClientSize.Height - resetBtn.Height - 18);
-        topBox.Location = new Point(24, ClientSize.Height - 18 - 26);
+        int y = ClientSize.Height - 18 - 32;
+        resetBtn.Location = new Point(ClientSize.Width - resetBtn.Width - 24, y);
+        inputLabel.Location = new Point(24, y + 7);
+        inputBox.Location = new Point(70, y + 4);
+        topBox.Location = new Point(inputBox.Right + 20, y + 6);
+    }
+
+    void FillInputs()
+    {
+        string sel = Program.SelectedInput;
+        inputBox.BeginUpdate();
+        inputBox.Items.Clear();
+        var auto = new WasapiCapture.Dev { Id = null, Name = "Авто — найти пульт самому" };
+        inputBox.Items.Add(auto);
+        object toSelect = auto;
+        foreach (var d in Program.Devices()) { inputBox.Items.Add(d); if (d.Id == sel) toSelect = d; }
+        if (sel != null && toSelect == auto) { var missing = new WasapiCapture.Dev { Id = sel, Name = "(выбранный вход не подключён)" }; inputBox.Items.Add(missing); toSelect = missing; }
+        inputBox.SelectedItem = toSelect;
+        inputBox.EndUpdate();
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e) { timer.Stop(); base.OnFormClosed(e); }
@@ -98,7 +134,8 @@ class MainForm : Form
         // header
         if (appIcon != null) g.DrawIcon(new Icon(appIcon, 40, 40), new Rectangle(24, 18, 40, 40));
         using (var b = new SolidBrush(Fg)) g.DrawString("FlySky FPV", fTitle, b, 72, 14);
-        using (var b = new SolidBrush(Dim)) g.DrawString("FS-i6  →  vJoy", fSub, b, 75, 44);
+        string cur = Program.currentInputName;
+        using (var b = new SolidBrush(Dim)) g.DrawString("FS-i6  →  vJoy" + (alive && cur != "" ? "   ·   " + cur : ""), fSub, b, 75, 44);
 
         // status chips (right side of the header)
         float cx = W - 24;
@@ -114,7 +151,7 @@ class MainForm : Form
         if (!alive)
         {
             string inp = Program.inputState;
-            warn = inp.StartsWith("Вход:") ? "Нет сигнала с пульта: включите пульт и проверьте аудиокабель в микшере." : inp;
+            warn = inp.StartsWith("Вход:") ? "Нет сигнала с пульта: включите пульт и проверьте кабель (или выберите другой вход внизу)." : inp;
         }
         int top = 76;
         if (warn != null)

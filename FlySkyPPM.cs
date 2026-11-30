@@ -1,8 +1,8 @@
 ﻿// FlySkyPPM - reads PPM from the FS-i6 trainer port through an audio input
 // and drives vJoy device 1 with full 0..100% travel on every axis.
 // Build: csc /platform:x64 /optimize /win32icon:fpv.ico FlySkyPPM.cs   (C# 5, .NET Framework 4)
-// Usage: FlySkyPPM.exe ["part of input name"] [--mme] [--test] [--sim]
-//   default input: "USB Audio Device"; --mme forces the old audio API.
+// Usage: FlySkyPPM.exe [--test] [--sim] [--reset]   (input is chosen in the window and saved in settings.txt)
+//   Build: csc /target:winexe /platform:x64 /optimize /unsafe /win32icon:fpv.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll FlySkyPPM.cs MainForm.cs CalibForm.cs
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -99,7 +99,7 @@ class WasapiCapture
 {
     public int Rate, Channels, Bits, BlockAlign;
     public bool IsFloat;
-    public string DeviceName, Mode;
+    public string DeviceName, DeviceId, Mode;
     public double EnginePeriodMs;
     IAudioClient3 client3; IAudioClient client; IAudioCaptureClient cap;
     public AutoResetEvent Event = new AutoResetEvent(false);
@@ -107,15 +107,23 @@ class WasapiCapture
 
     static readonly PROPERTYKEY PKEY_FriendlyName = new PROPERTYKEY { fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), pid = 14 };
 
-    public static List<string> ListNames()
+    public class Dev { public string Id, Name; public override string ToString() { return Name; } }
+
+    // all active recording inputs (microphones, line-ins) with their stable Windows ids
+    public static List<Dev> ListDevices()
     {
-        var res = new List<string>();
+        var res = new List<Dev>();
         try
         {
             var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
             IMMDeviceCollection col; en.EnumAudioEndpoints(1 /*capture*/, 1 /*active*/, out col);
             int n; col.GetCount(out n);
-            for (int i = 0; i < n; i++) { IMMDevice d; col.Item(i, out d); res.Add(Name(d)); }
+            for (int i = 0; i < n; i++)
+            {
+                IMMDevice d; col.Item(i, out d);
+                string id; d.GetId(out id);
+                res.Add(new Dev { Id = id, Name = Name(d) });
+            }
         }
         catch { }
         return res;
@@ -128,19 +136,16 @@ class WasapiCapture
         return v.vt == 31 ? Marshal.PtrToStringUni(v.p) : "";
     }
 
-    public bool Open(string want)
+    // opens a recording input by its Windows id, in shared mode:
+    // the Windows default device is not changed and other apps can keep using the microphone
+    public bool Open(string deviceId)
     {
         var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
-        IMMDeviceCollection col; en.EnumAudioEndpoints(1, 1, out col);
-        int n; col.GetCount(out n);
-        IMMDevice dev = null;
-        for (int i = 0; i < n; i++)
-        {
-            IMMDevice d; col.Item(i, out d);
-            string nm = Name(d);
-            if (nm.IndexOf(want, StringComparison.OrdinalIgnoreCase) >= 0) { dev = d; DeviceName = nm; break; }
-        }
-        if (dev == null) return false;
+        IMMDevice dev;
+        if (en.GetDevice(deviceId, out dev) != 0 || dev == null) return false;
+        int state; dev.GetState(out state);
+        if (state != 1) return false;
+        DeviceName = Name(dev); DeviceId = deviceId;
 
         object o;
         var iid3 = typeof(IAudioClient3).GUID;
@@ -276,7 +281,7 @@ class Program
     static double Beta = 0.03;         // how fast smoothing opens up when the stick moves (higher = snappier)
     static double DCutoffHz = 4.0;     // how quickly movement is detected
     static double DeadbandUs = 3;      // changes below this are ignored
-    const double Center = 1500;        // stick center, us
+    static double[] calCenter = new double[MAXCH]; // stick centers, us (measured by the calibration wizard)
     const double CenterZoneUs = 6;     // sticky center (+-0.6%)
     static double Predict = 1.0;       // 0 = no prediction (steps), 1 = extrapolate motion between frames
     static double MoveGateUsPerS = 400; // below this speed the stick counts as still (no prediction)
@@ -309,8 +314,6 @@ class Program
     public static volatile bool vjoyOk = false;
     public static volatile string vjoyState = "vJoy: проверка...";
     public static volatile string inputState = "Поиск входа...";
-    static string want = "USB Audio Device";
-    static bool forceMme;
 
     [DllImport("kernel32.dll")] static extern bool AttachConsole(int pid);
 
@@ -320,10 +323,10 @@ class Program
         bool console = Array.IndexOf(args, "--sim") >= 0 || Array.IndexOf(args, "--test") >= 0;
         if (console) { AttachConsole(-1); try { Console.OutputEncoding = Encoding.UTF8; } catch { } }
         if (Array.IndexOf(args, "--sim") >= 0) return Sim.Run(args);
-        foreach (var a in args) if (!a.StartsWith("--")) { want = a; break; }
-        forceMme = Array.IndexOf(args, "--mme") >= 0;
         calFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "calibration.txt");
-        for (int i = 0; i < MAXCH; i++) { calMin[i] = 1000; calMax[i] = 2000; }
+        settingsFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "settings.txt");
+        LoadSettings();
+        for (int i = 0; i < MAXCH; i++) { calMin[i] = 1000; calMax[i] = 2000; calCenter[i] = 1500; }
         if (Array.IndexOf(args, "--reset") >= 0) { try { File.Delete(calFile); } catch { } }
         LoadCal();
 
@@ -353,7 +356,14 @@ class Program
         return 0;
     }
 
-    public static void ResetCalibration() { for (int i = 0; i < MAXCH; i++) { calMin[i] = 1000; calMax[i] = 2000; } calDirty = true; }
+    // ---- calibration wizard API ----
+    public static volatile bool calibrating;              // while true, auto-expansion of the range is paused
+    public static double RawUs(int i) { return lastGood[i]; } // latest unsmoothed pulse width of a channel, us
+    public static void ApplyCalibration(double[] min, double[] max, double[] center, int n)
+    {
+        for (int i = 0; i < n && i < MAXCH; i++) { calMin[i] = min[i]; calMax[i] = max[i]; calCenter[i] = center[i]; }
+        SaveCal();
+    }
 
     // connects to vJoy; safe to call again later (e.g. after vJoy gets installed)
     static void TryVJoy()
@@ -378,111 +388,137 @@ class Program
         catch (Exception e) { vjoyState = "vJoy: ошибка " + e.Message; }
     }
 
-    // audio + decoding loop; waits for the input to appear and reconnects if it disappears
+    // ---- input selection (saved in settings.txt). null = auto: find the input that carries the remote's signal ----
+    static string selectedId;                 // chosen input id, or null for auto
+    static string autoFoundId;                // last input where auto mode found the remote
+    static volatile bool restartAudio;
+    public static volatile string currentInputName = "";
+    static string settingsFile;
+
+    public static List<WasapiCapture.Dev> Devices() { return WasapiCapture.ListDevices(); }
+    public static string SelectedInput
+    {
+        get { return selectedId; }
+        set { selectedId = value; SaveSettings(); restartAudio = true; }
+    }
+
+    static void LoadSettings()
+    {
+        try
+        {
+            if (!File.Exists(settingsFile)) return;
+            foreach (var line in File.ReadAllLines(settingsFile))
+            {
+                int k = line.IndexOf('='); if (k < 0) continue;
+                string key = line.Substring(0, k), val = line.Substring(k + 1);
+                if (key == "input") selectedId = val == "auto" || val == "" ? null : val;
+                if (key == "autoFound") autoFoundId = val == "" ? null : val;
+            }
+        }
+        catch { }
+    }
+    static void SaveSettings()
+    {
+        try { File.WriteAllText(settingsFile, "input=" + (selectedId ?? "auto") + "\r\nautoFound=" + (autoFoundId ?? "") + "\r\n"); } catch { }
+    }
+
+    // audio + decoding loop. Manual: listens to the chosen input (waits for it to appear).
+    // Auto: listens to each input for ~1.5 s and stays on the first one that carries PPM.
     static void Engine()
     {
         DateTime lastVJoyTry = DateTime.MinValue, lastSave = DateTime.Now;
         while (running)
         {
+            restartAudio = false;
             if (!vjoyOk && (DateTime.Now - lastVJoyTry).TotalSeconds > 3) { TryVJoy(); lastVJoyTry = DateTime.Now; }
 
-            WasapiCapture was = null;
-            IntPtr h = IntPtr.Zero; IntPtr[] hdrs = null; int hs = 0, NBUF = 24, next = 0; short[] samples = null;
-            var mmeEvent = new AutoResetEvent(false);
-            try
+            var devs = WasapiCapture.ListDevices();
+            var candidates = new List<WasapiCapture.Dev>();
+            bool auto = selectedId == null;
+            if (!auto)
             {
-                if (!forceMme) { was = new WasapiCapture(); if (!was.Open(want)) was = null; }
-            }
-            catch { was = null; }
-            if (was != null) { rate = was.Rate; audioMode = string.Format(CultureInfo.InvariantCulture, "{0}, {1:0.#} мс", was.Mode, was.EnginePeriodMs); }
-            else
-            {
-                int dev = -1, n = WaveIn.waveInGetNumDevs();
-                for (int i = 0; i < n; i++) if (WaveIn.Name(i).IndexOf(want, StringComparison.OrdinalIgnoreCase) >= 0) { dev = i; break; }
-                if (dev >= 0)
-                    foreach (int r in new[] { 96000, 48000, 44100 })
-                    {
-                        var f = new WaveIn.WAVEFORMATEX { wFormatTag = 1, nChannels = 1, nSamplesPerSec = r, wBitsPerSample = 16, nBlockAlign = 2, nAvgBytesPerSec = r * 2 };
-                        if (WaveIn.waveInOpen(out h, (IntPtr)dev, ref f, mmeEvent.SafeWaitHandle.DangerousGetHandle(), IntPtr.Zero, WaveIn.CALLBACK_EVENT) == 0) { rate = r; break; }
-                        h = IntPtr.Zero;
-                    }
-                if (h == IntPtr.Zero)
+                foreach (var d in devs) if (d.Id == selectedId) candidates.Add(d);
+                if (candidates.Count == 0)
                 {
-                    inputState = "Вход «" + want + "» не найден. Подключите микшер с кабелем от пульта.";
-                    for (int k = 0; k < 20 && running; k++) Thread.Sleep(100);
+                    inputState = "Выбранный вход не подключён. Подключите его или выберите другой.";
+                    currentInputName = "";
+                    for (int k = 0; k < 20 && running && !restartAudio; k++) Thread.Sleep(100);
                     continue;
                 }
-                int bufSamples = rate / 500;
-                hs = Marshal.SizeOf(typeof(WaveIn.WAVEHDR));
-                hdrs = new IntPtr[NBUF];
-                for (int i = 0; i < NBUF; i++)
-                {
-                    var hd = new WaveIn.WAVEHDR { lpData = Marshal.AllocHGlobal(bufSamples * 2), dwBufferLength = bufSamples * 2 };
-                    hdrs[i] = Marshal.AllocHGlobal(hs);
-                    Marshal.StructureToPtr(hd, hdrs[i], false);
-                    WaveIn.waveInPrepareHeader(h, hdrs[i], hs);
-                    WaveIn.waveInAddBuffer(h, hdrs[i], hs);
-                }
-                samples = new short[bufSamples];
-                WaveIn.waveInStart(h);
-                audioMode = "MME";
             }
-            inputState = "Вход: " + (was != null ? was.DeviceName : want);
-
-            var dec = new Decoder(rate);
-            Action<short[], int, double> feed = (buf, cnt, tFirst) =>
+            else
             {
-                var frames = dec.Feed(buf, cnt);
-                double now = Clock.Elapsed.TotalSeconds;
-                if (tFirst > 0)
+                foreach (var d in devs) if (d.Id == autoFoundId) candidates.Add(d);   // try the last good one first
+                foreach (var d in devs) if (d.Id != autoFoundId) candidates.Add(d);
+                if (candidates.Count == 0)
                 {
-                    double lat = (QpcNow() - tFirst - cnt / (double)rate) * 1000;
-                    if (lat > -5 && lat < 500) audioLatencyMs = audioLatencyMs < 0 ? lat : audioLatencyMs * 0.98 + lat * 0.02;
+                    inputState = "В системе нет ни одного микрофона или линейного входа.";
+                    for (int k = 0; k < 20 && running && !restartAudio; k++) Thread.Sleep(100);
+                    continue;
                 }
-                for (int f = 0; f < frames.Count; f++)
-                    if (OnFrame(frames[f], now)) calDirty = true;
-            };
+            }
 
-            DateTime lastData = DateTime.Now;
-            try
+            foreach (var cand in candidates)
             {
-                while (running)
+                if (!running || restartAudio) break;
+                WasapiCapture was = new WasapiCapture();
+                try { if (!was.Open(cand.Id)) continue; }
+                catch { continue; }
+                rate = was.Rate;
+                audioMode = string.Format(CultureInfo.InvariantCulture, "{0}, {1:0.#} мс", was.Mode, was.EnginePeriodMs);
+                currentInputName = was.DeviceName;
+                inputState = auto ? "Ищу пульт: проверяю «" + was.DeviceName + "»..." : "Вход: " + was.DeviceName;
+
+                var dec = new Decoder(rate);
+                int framesHere = 0;
+                Action<short[], int, double> feed = (buf, cnt, tFirst) =>
                 {
-                    if (was != null)
+                    var frames = dec.Feed(buf, cnt);
+                    double now = Clock.Elapsed.TotalSeconds;
+                    if (tFirst > 0)
+                    {
+                        double lat = (QpcNow() - tFirst - cnt / (double)rate) * 1000;
+                        if (lat > -5 && lat < 500) audioLatencyMs = audioLatencyMs < 0 ? lat : audioLatencyMs * 0.98 + lat * 0.02;
+                    }
+                    for (int f = 0; f < frames.Count; f++)
+                    {
+                        int before = goodFrames;
+                        if (OnFrame(frames[f], now)) calDirty = true;
+                        if (goodFrames > before) framesHere++;
+                    }
+                };
+
+                DateTime opened = DateTime.Now, lastData = DateTime.Now;
+                bool locked = !auto;
+                try
+                {
+                    while (running && !restartAudio)
                     {
                         if (was.Event.WaitOne(50)) lastData = DateTime.Now;
                         was.Drain(feed);
                         if ((DateTime.Now - lastData).TotalSeconds > 2) throw new Exception("input lost");
-                    }
-                    else
-                    {
-                        mmeEvent.WaitOne(20);
-                        while (true)
+                        if (!locked)
                         {
-                            var hd = (WaveIn.WAVEHDR)Marshal.PtrToStructure(hdrs[next], typeof(WaveIn.WAVEHDR));
-                            if ((hd.dwFlags & WaveIn.WHDR_DONE) == 0) break;
-                            int cnt = Math.Min(hd.dwBytesRecorded / 2, samples.Length);
-                            Marshal.Copy(hd.lpData, samples, 0, cnt);
-                            WaveIn.waveInAddBuffer(h, hdrs[next], hs);
-                            next = (next + 1) % NBUF;
-                            feed(samples, cnt, 0);
+                            if (framesHere >= 15)
+                            {
+                                locked = true; autoFoundId = cand.Id; SaveSettings();
+                                inputState = "Вход: " + was.DeviceName + " (найден автоматически)";
+                            }
+                            else if ((DateTime.Now - opened).TotalSeconds > 1.5) break; // no remote here, try the next input
                         }
+                        if (!vjoyOk && (DateTime.Now - lastVJoyTry).TotalSeconds > 3) { TryVJoy(); lastVJoyTry = DateTime.Now; }
+                        string flag = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "dump.flag");
+                        if (File.Exists(flag)) { try { File.Delete(flag); DumpTrace(); } catch { } }
+                        if (calDirty && (DateTime.Now - lastSave).TotalSeconds > 5) { SaveCal(); calDirty = false; lastSave = DateTime.Now; }
+                        if ((DateTime.Now - lastStats).TotalSeconds > 2) { SaveStats(); lastStats = DateTime.Now; }
                     }
-                    if (!vjoyOk && (DateTime.Now - lastVJoyTry).TotalSeconds > 3) { TryVJoy(); lastVJoyTry = DateTime.Now; }
-                    string flag = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "dump.flag");
-                    if (File.Exists(flag)) { try { File.Delete(flag); DumpTrace(); } catch { } }
-                    if (calDirty && (DateTime.Now - lastSave).TotalSeconds > 5) { SaveCal(); calDirty = false; lastSave = DateTime.Now; }
-                    if ((DateTime.Now - lastStats).TotalSeconds > 2) { SaveStats(); lastStats = DateTime.Now; }
                 }
+                catch { inputState = "Вход «" + was.DeviceName + "» пропал, переподключаюсь..."; }
+                was.Stop();
+                if (locked) break; // was on the right input: start over (reconnect / new selection)
             }
-            catch { inputState = "Вход пропал, переподключаюсь..."; }
-            if (was != null) was.Stop();
-            else
-            {
-                WaveIn.waveInReset(h);
-                for (int i = 0; i < NBUF; i++) WaveIn.waveInUnprepareHeader(h, hdrs[i], hs);
-                WaveIn.waveInClose(h);
-            }
+            if (auto && running && !restartAudio && !SignalAlive) inputState = "Ищу пульт на всех входах... Включите пульт и подключите кабель.";
+            for (int k = 0; k < 3 && running && !restartAudio; k++) Thread.Sleep(100);
         }
         SaveCal();
         if (vjoyOk) try { VJoy.RelinquishVJD(DEV); } catch { }
@@ -641,7 +677,7 @@ class Program
             else pendingJump[i] = 0;
             lastGood[i] = us;
             if (seen[i] < 1000) seen[i]++;
-            if (seen[i] > 10)
+            if (seen[i] > 10 && !calibrating)
             {
                 if (us < calMin[i] - 1) { calMin[i] = us; changed = true; }
                 if (us > calMax[i] + 1) { calMax[i] = us; changed = true; }
@@ -701,7 +737,7 @@ class Program
         double lo = calMin[i] + margin, hi = calMax[i] - margin, p;
         if (IsCenterStick(i))
         {
-            double d = us - Center;
+            double Center = calCenter[i], d = us - Center;
             if (Math.Abs(d) <= CenterZoneUs) p = 0.5;
             else if (d > 0) p = 0.5 + 0.5 * (d - CenterZoneUs) / (hi - Center - CenterZoneUs);
             else p = 0.5 + 0.5 * (d + CenterZoneUs) / (Center - lo - CenterZoneUs);
@@ -734,11 +770,12 @@ class Program
             foreach (var line in File.ReadAllLines(calFile))
             {
                 var p = line.Split(' ');
-                if (p.Length != 3) continue;
+                if (p.Length != 3 && p.Length != 4) continue;
                 int i = int.Parse(p[0]);
                 if (i < 0 || i >= MAXCH) continue;
                 calMin[i] = double.Parse(p[1], CultureInfo.InvariantCulture);
                 calMax[i] = double.Parse(p[2], CultureInfo.InvariantCulture);
+                if (p.Length == 4) calCenter[i] = double.Parse(p[3], CultureInfo.InvariantCulture);
             }
         }
         catch { }
@@ -749,7 +786,7 @@ class Program
         try
         {
             var sb = new StringBuilder();
-            for (int i = 0; i < MAXCH; i++) sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "{0} {1:0.0} {2:0.0}", i, calMin[i], calMax[i]));
+            for (int i = 0; i < MAXCH; i++) sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "{0} {1:0.0} {2:0.0} {3:0.0}", i, calMin[i], calMax[i], calCenter[i]));
             File.WriteAllText(calFile, sb.ToString());
         }
         catch { }
