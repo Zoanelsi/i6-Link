@@ -1,4 +1,5 @@
-﻿// "Оси" window, made for a first-time user: one row per stick/switch of the remote, in plain words.
+﻿// i6 Link - SPDX-License-Identifier: GPL-3.0-or-later - authors: AUTHORS.txt
+// "Оси" window, made for a first-time user: one row per stick/switch of the remote, in plain words.
 // Each row shows what the game gets and has one switch, "Наоборот". Fine tuning (softness in the center,
 // dead zone, which game axis) sits in the side panel for the selected row and can be ignored.
 // Changes work immediately; "Готово" saves, "Отмена" restores.
@@ -12,8 +13,15 @@ class AxesForm : Form
 {
     static readonly Color Bg = Theme.Bg, Panel = Theme.Panel, PanelHi = Theme.PanelHi, Edge = Theme.Edge, Grid = Theme.Grid;
     static readonly Color Fg = Theme.Fg, Dim = Theme.Dim, Faint = Theme.Faint, Cyan = Theme.Cyan, Orange = Theme.Orange;
-    static readonly string[] Hint = { "правый стик, влево-вправо", "правый стик, вверх-вниз", "левый стик, вверх-вниз", "левый стик, влево-вправо",
-                                      "тумблер", "тумблер", "доп. канал", "доп. канал" };
+    // where each channel is on the radio (mode 2), following the channel layout
+    static string Hint(int ch)
+    {
+        if (ch == Program.RollCh) return L.T("правый стик, влево-вправо", "right stick, left-right");
+        if (ch == Program.PitchCh) return L.T("правый стик, вверх-вниз", "right stick, up-down");
+        if (ch == Program.ThrCh) return L.T("левый стик, вверх-вниз", "left stick, up-down");
+        if (ch == Program.YawCh) return L.T("левый стик, влево-вправо", "left stick, left-right");
+        return ch < 6 ? L.T("тумблер", "switch") : L.T("доп. канал", "extra channel");
+    }
     float s = 1;
     const float W = 960, H = 630, RowY = 112, RowX = 24, RowW = 616, PX = 664, PW = 272;
 
@@ -31,7 +39,7 @@ class AxesForm : Form
 
     public AxesForm()
     {
-        Text = "Оси";
+        Text = L.T("Оси", "Axes");
         using (var g = CreateGraphics()) s = g.DpiX / 96f;
         ClientSize = new Size((int)(W * s), (int)(H * s));
         FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
@@ -45,7 +53,7 @@ class AxesForm : Form
         rows = Math.Max(6, Math.Min(8, Program.Channels));
         RowH = (540 + 6 - RowY) / rows;
 
-        Style(ok, "Готово", 140, true); Style(cancel, "Отмена", 110, false); Style(reset, "Вернуть как было по умолчанию", 250, false);
+        Style(ok, L.T("Готово", "Done"), 140, true); Style(cancel, L.T("Отмена", "Cancel"), 110, false); Style(reset, L.T("Вернуть как было по умолчанию", "Reset to defaults"), 250, false);
         ok.Location = new Point((int)(ClientSize.Width - 24 * s - ok.Width), (int)(ClientSize.Height - 24 * s - ok.Height));
         cancel.Location = new Point((int)(ok.Left - 10 * s - cancel.Width), ok.Top);
         reset.Location = new Point((int)(24 * s), ok.Top);
@@ -93,7 +101,7 @@ class AxesForm : Form
 
     // which game axis this channel drives (-1 = none)
     int AxisOf(int ch) { for (int a = 0; a < 8; a++) if (cfg[a].Src == ch) return a; return -1; }
-    static string AxisLabel(int a) { return a < 0 ? "не используется" : "ось " + Program.AxisNames[a]; }
+    static string AxisLabel(int a) { return a < 0 ? L.T("не используется", "not used") : L.T("ось ", "axis ") + Program.AxisNames[a]; }
 
     // ---------------- layout ----------------
     RectangleF RowRect(int r) { return new RectangleF(RowX, RowY + r * RowH, RowW, RowH - 6); }
@@ -111,10 +119,10 @@ class AxesForm : Form
         using (var lg = new LinearGradientBrush(new PointF(0, 0), new PointF(0, H), Theme.Bg2, Bg)) g.FillRectangle(lg, 0, 0, W, H);
 
         bool alive = Program.SignalAlive;
-        Str(g, "Оси", fTitle, Fg, 24, 14);
-        Str(g, alive ? "Подвигайте стиками — строка подсветится, а полоска покажет, что видит игра."
-                     : "Включите пульт, чтобы видеть движение стиков. Настраивать можно и без него.", fText, Dim, 24, 50);
-        Str(g, "Если в игре что-то работает наоборот — включите «Наоборот» в этой строке.", fText, Dim, 24, 72);
+        Str(g, L.T("Оси", "Axes"), fTitle, Fg, 24, 14);
+        Str(g, alive ? L.T("Подвигайте стиками — строка подсветится, а полоска покажет, что видит игра.", "Move the sticks: the row lights up and the bar shows what the game sees.")
+                     : L.T("Включите пульт, чтобы видеть движение стиков. Настраивать можно и без него.", "Turn on the radio to see the sticks move. You can set things up without it too."), fText, Dim, 24, 50);
+        Str(g, L.T("Если в игре что-то работает наоборот — включите «Наоборот» в этой строке.", "If something works backwards in the game, turn on “Reverse” in that row."), fText, Dim, 24, 72);
 
         for (int r = 0; r < rows; r++) DrawRow(g, r, alive);
         DrawPanel(g, alive);
@@ -131,7 +139,7 @@ class AxesForm : Form
 
         // name in plain words
         Str(g, MainForm.ChName[ch], fName, c != null ? Fg : Dim, rr.X + 16, Ry(ch) + 5);
-        Str(g, Hint[ch], fTiny, Faint, rr.X + 16, Ry(ch) + 26);
+        Str(g, Hint(ch), fTiny, Faint, rr.X + 16, Ry(ch) + 26);
 
         // what the game gets
         var br = BarRect(ch);
@@ -140,7 +148,7 @@ class AxesForm : Form
         using (var p = new Pen(Edge)) Theme.DrawRound(g, p, br, 6);
         float mid = br.X + br.Width / 2;
         if (centered) using (var p = new Pen(Color.FromArgb(90, Fg))) g.DrawLine(p, mid, br.Y - 3, mid, br.Bottom + 3);
-        if (c == null) Str(g, "не используется", fSmall, Faint, br.X + 8, br.Y - 3);
+        if (c == null) Str(g, L.T("не используется", "not used"), fSmall, Faint, br.X + 8, br.Y - 3);
         else if (alive && ch < Program.Channels)
         {
             double v = Program.AxisOut(a);
@@ -156,7 +164,7 @@ class AxesForm : Form
         using (var b = new SolidBrush(on ? Color.FromArgb(0, 105, 132) : Panel)) Theme.FillRound(g, b, iv, 9);
         using (var p = new Pen(on ? Color.FromArgb(0, 170, 200) : hi ? Dim : Edge, 1.2f)) Theme.DrawRound(g, p, iv, 9);
         using (var b = new SolidBrush(on ? Color.White : c != null ? Dim : Faint)) g.FillEllipse(b, (on ? iv.X + 25 : iv.X + 9) - 7, iv.Y + 2, 14, 14);
-        Str(g, "Наоборот", fText, c == null ? Faint : on || hi ? Fg : Dim, iv.Right + 8, iv.Y);
+        Str(g, L.T("Наоборот", "Reverse"), fText, c == null ? Faint : on || hi ? Fg : Dim, iv.Right + 8, iv.Y);
     }
 
     // fine tuning of the selected row (optional)
@@ -167,7 +175,7 @@ class AxesForm : Form
         using (var b = new SolidBrush(Color.FromArgb(18, 24, 46))) Theme.FillRound(g, b, pr, 12);
         using (var p = new Pen(Edge)) Theme.DrawRound(g, p, pr, 12);
         Str(g, MainForm.ChName[ch], fHead, Fg, PX + 18, RowY + 12);
-        Str(g, "тонкая настройка, можно не трогать", fTiny, Faint, PX + 18, RowY + 36);
+        Str(g, L.T("тонкая настройка, можно не трогать", "fine tuning, optional"), fTiny, Faint, PX + 18, RowY + 36);
 
         // curve: across = stick, up = what the game gets
         float S = 150, cx = PX + (PW - S) / 2, cy = RowY + 62, pad = 10, w = S - 2 * pad;
@@ -176,7 +184,7 @@ class AxesForm : Form
         using (var p = new Pen(Edge)) Theme.DrawRound(g, p, r, 10);
         using (var p = new Pen(Grid)) for (int k = 1; k < 4; k++) { float t = S * k / 4; g.DrawLine(p, cx + t, cy + 8, cx + t, cy + S - 8); g.DrawLine(p, cx + 8, cy + t, cx + S - 8, cy + t); }
         using (var p = new Pen(Color.FromArgb(50, Fg)) { DashStyle = DashStyle.Dash }) g.DrawLine(p, cx + pad, cy + S - pad, cx + S - pad, cy + pad);
-        if (c == null) StrC(g, "не используется", fSmall, Dim, r);
+        if (c == null) StrC(g, L.T("не используется", "not used"), fSmall, Dim, r);
         else
         {
             var pts = new PointF[81];
@@ -190,16 +198,16 @@ class AxesForm : Form
                 using (var b = new SolidBrush(Color.White)) g.FillEllipse(b, px - 4.5f, py - 4.5f, 9, 9);
             }
         }
-        StrC(g, "стик →   ·   ↑ игра", fTiny, Faint, new RectangleF(PX, cy + S + 2, PW, 18));
+        StrC(g, L.T("стик →   ·   ↑ игра", "stick →   ·   ↑ game"), fTiny, Faint, new RectangleF(PX, cy + S + 2, PW, 18));
 
         bool centered = Program.CenteredChannel(ch);
-        SliderBlock(g, SoftRect(), "Мягкость в центре", c != null ? c.Expo : 0, c != null ? ((int)Math.Round(c.Expo * 100)) + "%" : "—",
-            centered ? "мелкие движения у центра точнее" : "мягче в середине хода", c != null, hoverPart == 3);
-        SliderBlock(g, DzRect(), "Мёртвая зона", c != null ? c.Dz / 0.3 : 0, c != null ? ((int)Math.Round(c.Dz * 100)) + "%" : "—",
-            centered ? "сколько хода у центра не учитывать" : "сколько хода снизу не учитывать", c != null, hoverPart == 4);
+        SliderBlock(g, SoftRect(), L.T("Мягкость в центре", "Softer center"), c != null ? c.Expo : 0, c != null ? ((int)Math.Round(c.Expo * 100)) + "%" : "—",
+            centered ? L.T("мелкие движения у центра точнее", "finer small moves near center") : L.T("мягче в середине хода", "softer in the middle of travel"), c != null, hoverPart == 3);
+        SliderBlock(g, DzRect(), L.T("Мёртвая зона", "Dead zone"), c != null ? c.Dz / 0.3 : 0, c != null ? ((int)Math.Round(c.Dz * 100)) + "%" : "—",
+            centered ? L.T("сколько хода у центра не учитывать", "how much travel near center to ignore") : L.T("сколько хода снизу не учитывать", "how much travel at the bottom to ignore"), c != null, hoverPart == 4);
 
         // which game axis (for advanced users; usually left as is)
-        Str(g, "Ось в игре", fText, Dim, PX + 18, 500);
+        Str(g, L.T("Ось в игре", "Game axis"), fText, Dim, PX + 18, 500);
         var gr = GameAxisRect(); bool hg = hoverPart == 5;
         using (var b = new SolidBrush(hg ? PanelHi : Panel)) Theme.FillRound(g, b, gr, 7);
         using (var p = new Pen(hg ? Cyan : Edge)) Theme.DrawRound(g, p, gr, 7);
@@ -306,8 +314,8 @@ class AxesForm : Form
         {
             int target = t;
             int other = cfg[t].Src;
-            string busy = other >= 0 && other != ch && other < MainForm.ChName.Length ? "   (сейчас: " + MainForm.ChName[other] + ")" : "";
-            var it = new ToolStripMenuItem((t == cur ? "●  " : "    ") + "ось " + Program.AxisNames[t] + busy);
+            string busy = other >= 0 && other != ch && other < MainForm.ChName.Length ? L.T("   (сейчас: ", "   (now: ") + MainForm.ChName[other] + ")" : "";
+            var it = new ToolStripMenuItem((t == cur ? "●  " : "    ") + L.T("ось ", "axis ") + Program.AxisNames[t] + busy);
             it.ForeColor = Program.AxisExists(t) || !Program.vjoyOk ? Fg : Dim;
             if (t == cur) it.Font = new Font(menu.Font, FontStyle.Bold);
             it.Click += (o, e) =>
@@ -320,7 +328,7 @@ class AxesForm : Form
             menu.Items.Add(it);
         }
         menu.Items.Add(new ToolStripSeparator());
-        var off = new ToolStripMenuItem((cur < 0 ? "●  " : "    ") + "не использовать");
+        var off = new ToolStripMenuItem((cur < 0 ? "●  " : "    ") + L.T("не использовать", "don't use"));
         off.ForeColor = Dim;
         off.Click += (o, e) => { if (cur >= 0) { cfg[cur] = new Program.AxisCfg { Src = -1 }; Apply(); } };
         menu.Items.Add(off);

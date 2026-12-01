@@ -1,3 +1,4 @@
+﻿// i6 Link - SPDX-License-Identifier: GPL-3.0-or-later - authors: AUTHORS.txt
 using System;
 using System.Globalization;
 using System.IO;
@@ -14,7 +15,7 @@ static class L
     {
         try
         {
-            string f = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"FlySky FPV\settings.txt");
+            string f = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"i6 Link\settings.txt");
             if (File.Exists(f))
                 foreach (var line in File.ReadAllLines(f))
                     if (line.StartsWith("lang="))

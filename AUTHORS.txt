@@ -1,0 +1,16 @@
+﻿i6 Link — авторы / authors
+=============================
+
+Xar0uk1 — идея, постановка задач, тестирование на реальном пульте, все решения.
+          Правообладатель (© 2026).
+          Idea, requirements, testing with a real radio, all decisions. Copyright holder (© 2026).
+
+Claude (ИИ от Anthropic) — написание кода по заданиям автора.
+Claude (AI by Anthropic) — wrote the code under the author's direction.
+
+Сторонние компоненты / third-party:
+  vJoy — драйвер виртуального джойстика (Shaul Eizikovich и соавторы, MIT), ставится установщиком.
+  vJoy — virtual joystick driver (Shaul Eizikovich et al., MIT), installed by the setup.
+
+«FlySky» и «FS-i6» — торговые марки их владельца. Программа с ним не связана.
+"FlySky" and "FS-i6" are trademarks of their owner. This program is not affiliated with it.

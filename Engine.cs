@@ -1,4 +1,5 @@
-﻿// FlySky FPV - turns a FlySky FS-i6 (or any PPM trainer port) into a game controller.
+﻿// i6 Link - SPDX-License-Identifier: GPL-3.0-or-later - authors: AUTHORS.txt
+// i6 Link - turns a FlySky FS-i6 (or any PPM trainer port) into a game controller.
 // The trainer port's PPM signal is fed into any audio input; this program decodes it and
 // drives vJoy device 1 with full 0..100% travel on every axis.
 //
@@ -38,7 +39,36 @@ class Program
     static double Converge = 0.2;      // how fast the axis catches up after a new frame (fraction of a frame)
     static double VelSmooth = 0.5;   // averaging of the predicted speed (0 = raw, 0.9 = very smooth)
     const int OutputHz = 1000;         // vJoy updates per second
-    static bool IsCenterStick(int ch) { return ch == 0 || ch == 1 || ch == 3; } // CH1 roll, CH2 pitch, CH4 yaw
+    // ---- channel layout of the radio: which channel is which stick ----
+    // 0 = AETR (FlySky, Futaba, FrSky): CH1 roll, CH2 pitch, CH3 throttle, CH4 yaw
+    // 1 = TAER (Spektrum, JR):          CH1 throttle, CH2 roll, CH3 pitch, CH4 yaw
+    public static volatile int Layout;
+    public static int RollCh { get { return Layout == 1 ? 1 : 0; } }
+    public static int PitchCh { get { return Layout == 1 ? 2 : 1; } }
+    public static int ThrCh { get { return Layout == 1 ? 0 : 2; } }
+    public const int YawCh = 3;
+    public static bool IsThrottle(int ch) { return ch == ThrCh; }
+    static bool IsCenterStick(int ch) { return ch >= 0 && ch < 4 && ch != ThrCh; }   // self-centering sticks: roll, pitch, yaw
+    // name of a channel by its role (window, calibration, axes)
+    public static string ChannelName(int ch)
+    {
+        if (ch == RollCh) return L.T("Крен", "Roll");
+        if (ch == PitchCh) return L.T("Тангаж", "Pitch");
+        if (ch == ThrCh) return L.T("Газ", "Throttle");
+        if (ch == YawCh) return L.T("Рысканье", "Yaw");
+        if (ch == 4) return L.T("Тумблер A", "Switch A");
+        if (ch == 5) return L.T("Тумблер B", "Switch B");
+        return "CH" + (ch + 1);
+    }
+    // switching the layout: the first four game axes get the sticks of the new layout (invert, dead zone, expo stay)
+    public static void SetLayout(int l)
+    {
+        Layout = l == 1 ? 1 : 0;
+        var a = Axes; var d = DefaultAxes();
+        for (int i = 0; i < 4; i++) a[i].Src = d[i].Src;
+        Axes = a;
+        SaveSettings();
+    }
     // ==========================================
 
     static int rate;
@@ -61,8 +91,8 @@ class Program
     static volatile bool running = true;
     static volatile bool calDirty = false;
     public static volatile bool vjoyOk = false;
-    public static volatile string vjoyState = "vJoy: проверка...";
-    public static volatile string inputState = "Поиск входа...";
+    public static volatile string vjoyState = L.T("vJoy: проверка...", "vJoy: checking...");
+    public static volatile string inputState = L.T("Поиск входа...", "Looking for the input...");
 
     [DllImport("kernel32.dll")] static extern bool AttachConsole(int pid);
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
@@ -71,10 +101,10 @@ class Program
     [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
 
-    public const string AppName = "FlySky FPV";
+    public const string AppName = "i6 Link";
     public static string Version { get { var v = typeof(Program).Assembly.GetName().Version; return v.Major + "." + v.Minor + "." + v.Build; } }
     public static bool Debug;
-    // settings and calibration live in %APPDATA%\FlySky FPV, so the program itself can sit anywhere (even read-only)
+    // settings and calibration live in %APPDATA%\i6 Link, so the program itself can sit anywhere (even read-only)
     public static readonly string DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), AppName);
 
     [STAThread]
@@ -85,12 +115,22 @@ class Program
         if (Array.IndexOf(args, "--sim") >= 0) return Sim.Run(args);
         if (Array.IndexOf(args, "--brand") >= 0) return Brand.Apply();
         if (Array.IndexOf(args, "--remove-vjoy") >= 0) return Brand.RemoveVJoy();
+        if (Array.IndexOf(args, "--unbrand") >= 0) return Brand.Unbrand();
         if (Array.IndexOf(args, "--uninstall") >= 0) return Brand.Uninstall(Array.IndexOf(args, "--quiet") >= 0);
         Brand.SetUserName();        Debug = Array.IndexOf(args, "--debug") >= 0;
+        // the program was called "FlySky FPV" up to 1.6: take its settings if the installer hasn't moved them
+        try
+        {
+            string old = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FlySky FPV");
+            if (!Directory.Exists(DataDir) && Directory.Exists(old)) Directory.Move(old, DataDir);
+        }
+        catch { }
 
         // only one copy may run (two would fight over vJoy): bring the running one to the front instead
         bool first;
-        var mutex = new Mutex(true, "FlySkyFPV.SingleInstance", out first);
+        var mutex = new Mutex(true, "i6Link.SingleInstance", out first);
+        // restarted by the program itself (language change): wait until the old copy has closed
+        if (!first && Array.IndexOf(args, "--restarted") >= 0) { try { first = mutex.WaitOne(8000); } catch (AbandonedMutexException) { first = true; } }
         if (!first && !console)
         {
             IntPtr w = FindWindow(null, AppName);
@@ -109,6 +149,7 @@ class Program
             try { if (File.Exists(old) && !File.Exists(now)) File.Move(old, now); } catch { }
         }
         LoadSettings();
+        ApplyTuning();
         for (int i = 0; i < MAXCH; i++) { calMin[i] = 1000; calMax[i] = 2000; calCenter[i] = 1500; }
         if (Array.IndexOf(args, "--reset") >= 0) { try { File.Delete(calFile); } catch { } }
         LoadCal();
@@ -141,6 +182,7 @@ class Program
         engine.Join(1000);
         outThread.Join(300);
         GC.KeepAlive(mutex);
+        if (RestartAfterExit) { try { mutex.ReleaseMutex(); } catch { } System.Diagnostics.Process.Start(System.Reflection.Assembly.GetExecutingAssembly().Location, "--restarted"); }
         return 0;
     }
 
@@ -151,8 +193,8 @@ class Program
         try { File.AppendAllText(log, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  v" + Version + "\r\n" + ex + "\r\n\r\n"); } catch { }
         try
         {
-            System.Windows.Forms.MessageBox.Show("Произошла ошибка: " + (ex != null ? ex.Message : "?") + "\n\nПодробности записаны в:\n" + log +
-                (canContinue ? "\n\nПрограмма продолжит работу." : ""), AppName, System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Error);
+            System.Windows.Forms.MessageBox.Show(L.T("Произошла ошибка: ", "An error occurred: ") + (ex != null ? ex.Message : "?") + L.T("\n\nПодробности записаны в:\n", "\n\nDetails were written to:\n") + log +
+                (canContinue ? L.T("\n\nПрограмма продолжит работу.", "\n\nThe program will keep running.") : ""), AppName, System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Error);
         }
         catch { }
     }
@@ -179,11 +221,12 @@ class Program
     {
         try
         {
-            if (!VJoy.vJoyEnabled()) { vjoyState = "vJoy выключен (откройте Configure vJoy)"; return; }
+            if (!VJoy.vJoyEnabled()) { vjoyState = L.T("vJoy выключен (откройте Configure vJoy)", "vJoy is disabled (open Configure vJoy)"); return; }
             int st = VJoy.GetVJDStatus(DEV);
-            if (st == VJoy.STAT_BUSY) { vjoyState = "vJoy занят другой программой"; return; }
-            if (st == VJoy.STAT_MISS) { vjoyState = "vJoy: устройство 1 не настроено"; return; }
-            if (st != VJoy.STAT_OWN && !VJoy.AcquireVJD(DEV)) { vjoyState = "vJoy: не удалось подключиться"; return; }
+            if (st == VJoy.STAT_BUSY) { vjoyState = L.T("vJoy занят другой программой", "vJoy is used by another program"); return; }
+            if (st == VJoy.STAT_MISS) { vjoyState = L.T("vJoy: устройство 1 не настроено", "vJoy: device 1 is not configured"); return; }
+            if (st != VJoy.STAT_OWN && !VJoy.AcquireVJD(DEV)) { vjoyState = L.T("vJoy: не удалось подключиться", "vJoy: could not connect"); return; }
+            VJoyButtons = VJoy.GetVJDButtonNumber(DEV);
             for (int i = 0; i < MAXCH; i++)
             {
                 axisOk[i] = VJoy.GetVJDAxisExist(DEV, AxisUsage[i]);
@@ -191,10 +234,10 @@ class Program
                 if (axisOk[i]) { VJoy.GetVJDAxisMin(DEV, AxisUsage[i], ref axMin[i]); VJoy.GetVJDAxisMax(DEV, AxisUsage[i], ref axMax[i]); }
                 lastSent[i] = -1;
             }
-            vjoyOk = true; vjoyState = "vJoy: подключён";
+            vjoyOk = true; vjoyState = L.T("vJoy: подключён", "vJoy: connected");
         }
-        catch (DllNotFoundException) { vjoyState = "vJoy не установлен"; }
-        catch (Exception e) { vjoyState = "vJoy: ошибка " + e.Message; }
+        catch (DllNotFoundException) { vjoyState = L.T("vJoy не установлен", "vJoy is not installed"); }
+        catch (Exception e) { vjoyState = L.T("vJoy: ошибка ", "vJoy: error ") + e.Message; }
     }
 
     // ---- input selection (saved in settings.txt). null = nothing chosen yet ----
@@ -207,6 +250,120 @@ class Program
     public static string WindowBounds = "";
     public static bool AlwaysOnTop;
     public static bool WizardDone;     // the first-run wizard was shown (or the program was set up before it existed)
+    public static string LangSetting = "";   // "ru", "en" or "" (= Windows language), see Lang.cs
+    public static bool RestartAfterExit;
+
+    // stick feel, 0..100 each (Settings > Radio). Defaults = the hand-tuned values (MinCutoff 1.5 Hz, Beta 0.15, Predict 0.5)
+    public const int DefSmooth = 46, DefResp = 30, DefPredict = 50, DefFluid = 30;
+    public static int TuneSmooth = DefSmooth, TuneResp = DefResp, TunePredict = DefPredict, TuneFluid = DefFluid;
+    // ---- switches as joystick buttons: CH5..CH8. Mode 0 = off, 1 = hold (pressed while the switch is there),
+    // 2 = pulse (a short press when the switch arrives there). Up = button 2c+1, down = button 2c+2.
+    public static int[] BtnMode = new int[4];
+    public static int VJoyButtons;            // buttons the vJoy device has
+    public static volatile int ButtonsDown;   // bit mask (for the Settings window)
+    static int btnSent = -1;
+    static readonly double[] btnSince = { -2, -2, -2, -2, -2, -2, -2, -2 };
+    static string BtnToText() { return string.Join(";", Array.ConvertAll(BtnMode, m => m.ToString())); }
+    static void BtnFromText(string val)
+    {
+        var t = val.Split(';');
+        for (int c = 0; c < 4 && c < t.Length; c++) { int m; if (int.TryParse(t[c], out m) && m >= 0 && m <= 2) BtnMode[c] = m; }
+    }
+    static void UpdateButtons(double now, bool refresh)
+    {
+        int mask = 0;
+        for (int c = 0; c < 4; c++)
+        {
+            int ch = 4 + c;
+            for (int k = 0; k < 2; k++)
+            {
+                int b = c * 2 + k;
+                // the position is tracked even while the button is off, so turning it on in Settings never fires a press
+                bool at = ch < nCh && (k == 0 ? shownP[ch] > 0.75 : shownP[ch] < 0.25);
+                if (!at) { btnSince[b] = -1; continue; }
+                if (btnSince[b] == -2) btnSince[b] = now - 1;   // already there at start: no pulse
+                else if (btnSince[b] < 0) btnSince[b] = now;
+                if (BtnMode[c] == 1 || (BtnMode[c] == 2 && now - btnSince[b] < 0.15)) mask |= 1 << b;
+            }
+        }
+        ButtonsDown = mask;
+        if (VJoyButtons <= 0 || (mask == btnSent && !refresh)) return;
+        for (int b = 0; b < 8 && b < VJoyButtons; b++)
+            if (refresh || btnSent < 0 || (((mask ^ btnSent) >> b) & 1) != 0) VJoy.SetBtn(((mask >> b) & 1) != 0, DEV, (byte)(b + 1));
+        btnSent = mask;
+    }
+
+    static readonly bool Wiggle = Array.IndexOf(Environment.GetCommandLineArgs(), "--wiggle") >= 0;   // test: sticks always moving (performance checks)
+
+    // ---- profiles: axes + stick feel + buttons, saved as small text files ----
+    public static string ProfilesDir { get { return Path.Combine(DataDir, "profiles"); } }
+    public static string ProfileText()
+    {
+        return "tune=" + TuneSmooth + ";" + TuneResp + ";" + TunePredict + ";" + TuneFluid + "\r\n" + AxesToText() + "btn=" + BtnToText() + "\r\n";
+    }
+    public static void ApplyProfile(string[] lines)
+    {
+        foreach (var line in lines)
+        {
+            int k = line.IndexOf('='); if (k < 0) continue;
+            string key = line.Substring(0, k).Trim(), val = line.Substring(k + 1).Trim();
+            if (key.StartsWith("axis")) AxisFromText(key, val);
+            if (key == "btn") BtnFromText(val);
+            if (key == "tune") TuneFromText(val);
+        }
+        ApplyTuning(); SaveSettings();
+    }
+
+    // text report for troubleshooting (Settings > Program > "Save report"): saved to the desktop
+    public static string SaveReport()
+    {
+        var sb = new StringBuilder();
+        var inv = CultureInfo.InvariantCulture;
+        sb.AppendLine(AppName + " " + Version + " report, " + DateTime.Now.ToString("yyyy-MM-dd HH:mm", inv));
+        string os = Environment.OSVersion.ToString();
+        try { using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion")) os = k.GetValue("ProductName") + " " + k.GetValue("DisplayVersion") + " build " + k.GetValue("CurrentBuild"); } catch { }
+        sb.AppendLine("Windows: " + os + (Environment.Is64BitOperatingSystem ? " x64" : "") + ", UI " + CultureInfo.CurrentUICulture.Name);
+        sb.AppendLine("vJoy: " + vjoyState + ", buttons " + VJoyButtons);
+        sb.AppendLine("Input: " + inputState + " | " + currentInputName + " | audio " + audioMode + " | volume " + WasapiCapture.GetVolume(currentInputId) + "%");
+        sb.AppendLine(string.Format(inv, "Signal: alive={0} quality={1}% channels={2} ppm={3:0.0}Hz out={4:0}Hz latency={5:0.0}ms frames good={6} bad={7} glitches={8}",
+            SignalAlive, SignalQuality, nCh, PpmHz, VJoyHz, AudioLatency, goodFrames, badFrames, glitches));
+        foreach (var f in new[] { "settings.txt", "calibration.txt", "error.log" })
+        {
+            sb.AppendLine(); sb.AppendLine("--- " + f);
+            try
+            {
+                string p = Path.Combine(DataDir, f);
+                if (!File.Exists(p)) { sb.AppendLine("(none)"); continue; }
+                var lines = File.ReadAllLines(p);
+                for (int i = Math.Max(0, lines.Length - 60); i < lines.Length; i++) sb.AppendLine(lines[i].StartsWith("input=") ? "input=(set)" : lines[i]);
+            }
+            catch (Exception e) { sb.AppendLine(e.Message); }
+        }
+        string file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "i6 Link report.txt");
+        File.WriteAllText(file, sb.ToString(), Encoding.UTF8);
+        return file;
+    }
+
+    static void TuneFromText(string val)
+    {
+        var t = val.Split(';'); int a, b, c, d;
+        if (t.Length >= 3 && int.TryParse(t[0], out a) && int.TryParse(t[1], out b) && int.TryParse(t[2], out c)) { TuneSmooth = a; TuneResp = b; TunePredict = c; }
+        TuneFluid = t.Length >= 4 && int.TryParse(t[3], out d) ? d : DefFluid;
+    }
+
+    public static void ApplyTuning()
+    {
+        MinCutoffHz = 6.0 * Math.Pow(0.3 / 6.0, TuneSmooth / 100.0);   // 0 = no smoothing (6 Hz) ... 100 = very calm (0.3 Hz)
+        Beta = 0.5 * TuneResp / 100.0;
+        // prediction: the axis keeps the stick's speed between the radio's 50 frames/s (full speed from 50 up);
+        // Lead = how far past the last measured position it may run. More = less delay, more overshoot on sudden stops
+        Predict = Math.Min(1, 0.5 + TunePredict / 100.0);
+        Lead = 0.1 + 0.9 * TunePredict / 100.0;
+        // fluidity: how long each frame's correction is spread out (a start from rest is always caught at once,
+        // see ErrRef). 30 = over one whole frame; lower = sharper but steppy, higher = softer, more delay
+        Converge = 0.4 + TuneFluid / 40.0;
+        for (int i = 0; i < MAXCH; i++) if (filt[i] != null) filt[i].Set(MinCutoffHz, Beta);
+    }     // set by the language switch: start again after closing
     public static bool TrayTipShown;   // the "I'm in the tray now" hint was shown once
 
     // ---- axes (like a game's "controls" screen): which channel drives each vJoy axis, invert, deadzone, expo ----
@@ -220,7 +377,13 @@ class Program
     }
     public static readonly string[] AxisNames = AxisName;
     static volatile AxisCfg[] axisCfg = DefaultAxes();
-    public static AxisCfg[] DefaultAxes() { var a = new AxisCfg[MAXCH]; for (int i = 0; i < MAXCH; i++) a[i] = new AxisCfg { Src = i }; return a; }
+    public static AxisCfg[] DefaultAxes()
+    {
+        // game axes X, Y, Z, Rx = roll, pitch, throttle, yaw (whatever channels they are on), then the rest in order
+        var a = new AxisCfg[MAXCH]; for (int i = 0; i < MAXCH; i++) a[i] = new AxisCfg { Src = i };
+        a[0].Src = RollCh; a[1].Src = PitchCh; a[2].Src = ThrCh; a[3].Src = YawCh;
+        return a;
+    }
     public static AxisCfg[] Axes
     {
         get { var c = axisCfg; var r = new AxisCfg[MAXCH]; for (int i = 0; i < MAXCH; i++) r[i] = c[i].Clone(); return r; }
@@ -300,17 +463,23 @@ class Program
                 if (key.StartsWith("axis")) AxisFromText(key, val);
                 if (key == "traytip") TrayTipShown = val == "1";
                 if (key == "wizard") WizardDone = val == "1";
+                if (key == "lang") LangSetting = val;
+                if (key == "layout") Layout = val == "1" ? 1 : 0;
+                if (key == "btn") BtnFromText(val);
+                if (key == "tune") TuneFromText(val);
             }
             if (selectedId != null) WizardDone = true;   // already set up before the wizard existed
             if (wasAuto && selectedId == null && autoFound != null) { selectedId = autoFound; SaveSettings(); }
         }
         catch { }
     }
+    static readonly object settingsLock = new object();
     public static void SaveSettings()
     {
-        try
+        // several threads save (window, setup wizard search): one at a time, or the temp file collides
+        lock (settingsLock) try
         {
-            SafeWrite(settingsFile, "input=" + (selectedId ?? "") + "\r\nwindow=" + WindowBounds + "\r\ntopmost=" + (AlwaysOnTop ? "1" : "0") + "\r\ntraytip=" + (TrayTipShown ? "1" : "0") + "\r\nwizard=" + (WizardDone ? "1" : "0") + "\r\n" + AxesToText());
+            SafeWrite(settingsFile, "input=" + (selectedId ?? "") + "\r\nwindow=" + WindowBounds + "\r\ntopmost=" + (AlwaysOnTop ? "1" : "0") + "\r\ntraytip=" + (TrayTipShown ? "1" : "0") + "\r\nwizard=" + (WizardDone ? "1" : "0") + "\r\nlang=" + LangSetting + "\r\nlayout=" + Layout + "\r\ntune=" + TuneSmooth + ";" + TuneResp + ";" + TunePredict + ";" + TuneFluid + "\r\n" + AxesToText() + "btn=" + BtnToText() + "\r\n");
         }
         catch { }
     }
@@ -329,8 +498,8 @@ class Program
             if (selectedId != null) foreach (var d in WasapiCapture.ListDevices()) if (d.Id == selectedId) chosen = d;
             if (chosen == null)
             {
-                inputState = selectedId == null ? "Выберите внизу вход, к которому подключён кабель от пульта."
-                                                 : "Выбранный вход не подключён. Подключите его или выберите другой.";
+                inputState = selectedId == null ? L.T("Выберите внизу вход, к которому подключён кабель от пульта.", "Choose below the input the radio cable is plugged into.")
+                                                 : L.T("Выбранный вход не подключён. Подключите его или выберите другой.", "The selected input is not connected. Connect it or choose another one.");
                 currentInputName = "";
                 for (int k = 0; k < 10 && running && !restartAudio; k++) Thread.Sleep(100);
                 continue;
@@ -338,11 +507,11 @@ class Program
 
             var was = new WasapiCapture();
             try { if (!was.Open(chosen.Id)) { Thread.Sleep(1000); continue; } }
-            catch (Exception e) { inputState = "Не удалось открыть «" + chosen.Name + "»: " + e.Message; Thread.Sleep(2000); continue; }
+            catch (Exception e) { inputState = L.T("Не удалось открыть «", "Could not open “") + chosen.Name + "»: " + e.Message; Thread.Sleep(2000); continue; }
             rate = was.Rate;
-            audioMode = string.Format(CultureInfo.InvariantCulture, "{0}, {1:0.#} мс", was.Mode, was.EnginePeriodMs);
+            audioMode = string.Format(CultureInfo.InvariantCulture, L.T("{0}, {1:0.#} мс", "{0}, {1:0.#} ms"), was.Mode, was.EnginePeriodMs);
             currentInputName = was.DeviceName; currentInputId = chosen.Id;
-            inputState = "Вход: " + was.DeviceName;
+            inputState = L.T("Вход: ", "Input: ") + was.DeviceName;
             inputOpen = true;
             var dec = new Decoder(rate);
             Action<short[], int, double> feed = (buf, cnt, tFirst) =>
@@ -377,7 +546,7 @@ class Program
                     }
                 }
             }
-            catch { inputState = "Вход «" + was.DeviceName + "» пропал, переподключаюсь..."; }
+            catch { inputState = L.T("Вход «", "Input “") + was.DeviceName + L.T("» пропал, переподключаюсь...", "” disappeared, reconnecting..."); }
             inputOpen = false;
             was.Stop();
             for (int k = 0; k < 3 && running && !restartAudio; k++) Thread.Sleep(100);
@@ -471,6 +640,8 @@ class Program
     static double[] segFrom = new double[MAXCH], rawP = new double[MAXCH], holdP = new double[MAXCH];
     static int[] lastDir = new int[MAXCH];
     static double Lead = 0.25;          // how far past the last measured stick position prediction may go (in frames of motion)
+    static double ErrRef = 0.05;        // catch-up time shrinks once the miss is bigger than this (fraction of the axis)
+    static double[] segV0 = new double[MAXCH], outVel = new double[MAXCH];
     const double BackTol = 0.004;     // 0.4%: raw noise allowed when deciding "the stick is still ahead"
     const double FailsafeAfter = 0.5;   // s without frames -> sticks glide to center, throttle to zero
     public static volatile bool failsafe;
@@ -486,7 +657,7 @@ class Program
                 double k = 1 - Math.Exp(-dtR / 0.15);
                 for (int i = 0; i < nCh; i++)
                 {
-                    double fs = IsCenterStick(i) ? 0.5 : i == 2 ? 0 : shownP[i];   // switches keep their position
+                    double fs = IsCenterStick(i) ? 0.5 : IsThrottle(i) ? 0 : shownP[i];   // switches keep their position
                     shownP[i] += (fs - shownP[i]) * k;
                     velP[i] = 0; holdP[i] = double.NaN; lastDir[i] = 0;
                 }
@@ -499,11 +670,17 @@ class Program
             double tc = frameDt * Converge;
             for (int i = 0; i < nCh; i++)
             {
-                if (holdP[i] == holdP[i]) { shownP[i] = holdP[i]; continue; } // holding (see OnFrame)
+                if (holdP[i] == holdP[i]) { shownP[i] = holdP[i]; outVel[i] = 0; continue; } // holding (see OnFrame)
                 double v = velP[i] * Predict;
-                double pc = curP[i] + v * tc;                      // predicted point at the end of the catch-up
-                double p = since <= tc ? segFrom[i] + (pc - segFrom[i]) * (since / tc)
-                                       : pc + v * (since - tc);
+                // big misses (the stick just started or changed speed) are caught up quickly, small ones
+                // (steady motion) slowly: fast response where it is felt, even motion where it is seen
+                // only the part of the miss the axis is not already heading to counts (so mid-motion stays even)
+                double miss = curP[i] - segFrom[i];
+                double excess = Math.Abs(miss) - (miss * segV0[i] > 0 ? Math.Abs(segV0[i]) * tc : 0);
+                double tci = tc / (1 + Math.Max(0, excess) / ErrRef);
+                double pc = curP[i] + v * tci;                     // predicted point at the end of the catch-up
+                double p = since <= tci ? segFrom[i] + (pc - segFrom[i]) * (since / tci)
+                                        : pc + v * (since - tci);
                 // never move against the stick's direction (this is what looked like noise)
                 if (v > 0 && p < segFrom[i]) p = segFrom[i];
                 if (v < 0 && p > segFrom[i]) p = segFrom[i];
@@ -512,6 +689,8 @@ class Program
                 if (v > 0) p = Math.Min(p, Math.Max(bound, segFrom[i]));
                 if (v < 0) p = Math.Max(p, Math.Min(bound, segFrom[i]));
                 if (p < 0) p = 0; if (p > 1) p = 1;
+                if (Wiggle) p = 0.5 + 0.4 * Math.Sin(2 * Math.PI * 1.3 * now + i);   // test: sticks always moving
+                if (dtR > 0) outVel[i] = (p - shownP[i]) / dtR;
                 shownP[i] = p;
             }
         }
@@ -560,11 +739,12 @@ class Program
                         int v = axMin[i] + (int)Math.Round(AxisOut(i) * (axMax[i] - axMin[i]));
                         if (v != lastSent[i] || refresh)
                         {
-                            if (!VJoy.SetAxis(v, DEV, AxisUsage[i])) { vjoyOk = false; vjoyState = "vJoy отключился, переподключаюсь..."; break; }
+                            if (!VJoy.SetAxis(v, DEV, AxisUsage[i])) { vjoyOk = false; vjoyState = L.T("vJoy отключился, переподключаюсь...", "vJoy disconnected, reconnecting..."); break; }
                             lastSent[i] = v;
                         }
                     }
                 }
+                if (vjoyOk) UpdateButtons(now, now == lastRefresh);
                 ticks++;
                 if (now - rateT0 >= 1) { outRate = ticks / (now - rateT0); ticks = 0; rateT0 = now; }
             }
@@ -635,6 +815,7 @@ class Program
                 if (newV[i] == 0) velP[i] = 0;
                 if (velP[i] > 1e-4) lastDir[i] = 1; else if (velP[i] < -1e-4) lastDir[i] = -1;
                 segFrom[i] = fresh ? newP[i] : shownP[i];
+                segV0[i] = fresh ? 0 : outVel[i];
                 rawP[i] = newRaw[i];
                 // no step backwards while the real stick is still ahead of (or at) the output:
                 // hold here and let the smoothed value catch up instead of wobbling back and forth
@@ -732,9 +913,11 @@ class Program
                 if (args.Length > si + 9) Lead = double.Parse(args[si + 9], inv);
             }
             rate = 48000;
-            for (int i = 0; i < MAXCH; i++) { calMin[i] = 1000; calMax[i] = 2000; }
+            double er; if (double.TryParse(Environment.GetEnvironmentVariable("FSIM_ERRREF") ?? "", NumberStyles.Float, inv, out er)) ErrRef = er;
+            for (int i = 0; i < MAXCH; i++) { calMin[i] = 1000; calMax[i] = 2000; calCenter[i] = 1500; }
             var rnd = new Random(1);
-            Func<double> noise = () => { double u1 = 1 - rnd.NextDouble(), u2 = rnd.NextDouble(); return 2.0 * Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2); }; // sigma 2 us
+            double noiseUs = 2.0; double.TryParse(Environment.GetEnvironmentVariable("FSIM_NOISE") ?? "2", NumberStyles.Float, inv, out noiseUs);
+            Func<double> noise = () => { double u1 = 1 - rnd.NextDouble(), u2 = rnd.NextDouble(); return noiseUs * Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2); }; // sigma 2 us
 
             // input: CH1 rest 3 s, fast flick to 2000 over 60 ms, hold, slow move back over 1 s, rest
             Func<double, double> input = t =>
@@ -743,12 +926,15 @@ class Program
                 if (t < 3.06) return 1650 + 350 * (t - 3) / 0.06;
                 if (t < 4) return 2000;
                 if (t < 5) return 2000 - 500 * (t - 4);
-                return 1500;
+                if (t < 5.5) return 1500;
+                if (t < 5.56) return 1500 + 300 * (t - 5.5) / 0.06;   // fast flick that stops mid-range
+                if (t < 6) return 1800;
+                return 1650 + 150 * Math.Cos(2 * Math.PI * 2 * (t - 6));   // hand-like back-and-forth, 2 Hz
             };
             var outT = new List<double>(); var outV = new List<double>(); var inV = new List<double>();
             double restMin = 9, restMax = -9;
             const double latency = 0.0; // only the processing chain is measured here
-            for (int ms = 0; ms < 7000; ms++)
+            for (int ms = 0; ms < 8000; ms++)
             {
                 double t = ms / 1000.0;
                 if (ms % 20 == 0) OnFrame(new[] { input(t) + noise(), 1500 + noise(), 1000 + noise(), 1500 + noise(), 2000 + noise(), 2000 + noise() }, t + latency);
@@ -769,7 +955,20 @@ class Program
             double flick50 = (cross(3, 0.75, 1) - crossIn(3, 0.75, 1)) * 1000;
             double flick90 = (cross(3, 0.95, 1) - crossIn(3, 0.95, 1)) * 1000;
             double slow50 = (cross(4, 0.75, -1) - crossIn(4, 0.75, -1)) * 1000;
-            double overshoot = 0; for (int k = 0; k < outT.Count; k++) if (outT[k] > 5) overshoot = Math.Max(overshoot, Math.Abs(outV[k] - 0.5));
+            double overshoot = 0; for (int k = 0; k < outT.Count; k++) if (outT[k] > 5 && outT[k] < 5.5) overshoot = Math.Max(overshoot, Math.Abs(outV[k] - 0.5));
+            double flickOver = 0, stopPct = ToPct(0, 1800); for (int k = 0; k < outT.Count; k++) if (outT[k] > 5.56 && outT[k] < 6) flickOver = Math.Max(flickOver, outV[k] - stopPct);
+            Console.Write(string.Format(inv, "[flickover {0:0.00}] ", flickOver * 100));
+            // back-and-forth (6.25..7.9 s): delay = best-matching shift; jerk = how much rougher than the hand's own motion
+            // as a 240 Hz screen sees it (1 = as smooth as the hand, 50 Hz steps make it large)
+            double bestLag = 0, bestErr = double.MaxValue;
+            for (int lag = 0; lag <= 40; lag++)
+            {
+                double e2 = 0; for (int k = 6250; k < 7900; k++) { double d = outV[k] - inV[k - lag]; e2 += d * d; }
+                if (e2 < bestErr) { bestErr = e2; bestLag = lag; }
+            }
+            double jo = 0, ji = 0;
+            for (int k = 6250; k < 7900; k += 4) { double a = outV[k] - 2 * outV[k - 4] + outV[k - 8], b = inV[k] - 2 * inV[k - 4] + inV[k - 8]; jo += a * a; ji += b * b; }
+            Console.Write(string.Format(inv, "[wave delay {0:0} jerk {1:0.0}] ", bestLag, Math.Sqrt(jo / ji)));
             double maxStep = 0; for (int k = 1; k < outV.Count; k++) maxStep = Math.Max(maxStep, Math.Abs(outV[k] - outV[k - 1]));
             // "saw" during the slow steady move (4.1..4.9 s): direction reversals and deviation from a straight line
             int rev = 0, last = 0; double sawMax = 0;
@@ -787,6 +986,19 @@ class Program
             sawMax = 0; for (int k = 0; k < outT.Count; k++) if (outT[k] >= 4.15 && outT[k] <= 4.9) sawMax = Math.Max(sawMax, Math.Abs(outV[k] - (icpt + slope * outT[k])));
             int allRev = 0; int lsg = 0;
             for (int k = 1; k < outV.Count; k++) { double d = outV[k] - outV[k - 1]; if (Math.Abs(d) > 1e-4) { int sg = Math.Sign(d); if (lsg != 0 && sg != lsg) allRev++; lsg = sg; } }
+            // evenness of the slow move as a 240 Hz screen sees it: 4 ms steps, max / mean (1.0 = perfectly even)
+            double stMax = 0, stSum = 0; int stN = 0;
+            for (int k = 4; k < outT.Count; k += 4) if (outT[k] >= 4.2 && outT[k] <= 4.9) { double d = Math.Abs(outV[k] - outV[k - 4]); stMax = Math.Max(stMax, d); stSum += d; stN++; }
+            Console.Write(string.Format(inv, "[even {0:0.00}] ", stN > 0 && stSum > 0 ? stMax / (stSum / stN) : 0));
+            // average delay = area between input and output / height of the move (flick) or / speed (slow move)
+            double area = 0, lagSum = 0; int lagN = 0;
+            for (int k = 0; k < outT.Count; k++)
+            {
+                if (outT[k] >= 3 && outT[k] < 3.4) area += (inV[k] - outV[k]) * 0.001;
+                if (outT[k] >= 4.2 && outT[k] <= 4.9) { lagSum += outV[k] - inV[k]; lagN++; }
+            }
+            double h = ToPct(0, 2000) - ToPct(0, 1650), inSlope = (ToPct(0, 2000) - ToPct(0, 1500)) / 1.0;
+            Console.Write(string.Format(inv, "[avgdelay flick {0:0.0} slow {1:0.0}] ", area / h * 1000, lagSum / lagN / inSlope * 1000));
             Console.Write(string.Format(inv, "[slow move: reversals {0}, wobble {1:0.00}%; whole run reversals {2} (input has 2)] ", rev, sawMax * 100, allRev));
             Console.Write(string.Format(inv, "lead={4} conv={2} vs={3} gate={0} db={1} ", MoveGateUsPerS, DeadbandUs, Converge, VelSmooth, Lead));
             Console.WriteLine(string.Format(inv, "minCut={0} beta={1} dCut={2} predict={3}:  rest tremble {4:0.00}%  flick delay(half) {5:0.0} ms  flick delay(95%) {6:0.0} ms  slow-move delay {7:0.0} ms  overshoot after stop {8:0.00}%  max step/ms {9:0.00}%",

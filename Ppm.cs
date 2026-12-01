@@ -1,4 +1,5 @@
-﻿// PPM decoding and signal filters.
+﻿// i6 Link - SPDX-License-Identifier: GPL-3.0-or-later - authors: AUTHORS.txt
+// PPM decoding and signal filters.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -10,7 +11,8 @@ using System.Threading;
 // One Euro filter (Casiez et al.): adaptive low-pass, cutoff rises with speed.
 class OneEuro
 {
-    readonly double minCutoff, beta, dCutoff;
+    double minCutoff, beta; readonly double dCutoff;
+    public void Set(double minCutoff, double beta) { this.minCutoff = minCutoff; this.beta = beta; }   // live tuning from Settings
     double x = double.NaN, dx;
     public double Speed { get { return dx; } } // smoothed speed, units per second
     public OneEuro(double minCutoff, double beta, double dCutoff) { this.minCutoff = minCutoff; this.beta = beta; this.dCutoff = dCutoff; }
@@ -35,7 +37,7 @@ class JitterWindow
 }
 
 // PPM decoder: adaptive threshold with hysteresis, sub-sample edge timing,
-// channel = time between consecutive rising edges, sync gap > 3 ms.
+// channel = time between consecutive rising edges, sync gap > 2.4 ms.
 // A frame is returned as soon as its last channel is complete (no waiting for the sync gap).
 class Decoder
 {
@@ -78,7 +80,8 @@ class Decoder
                 if (lastEdge >= 0)
                 {
                     double us = (t - lastEdge) * 1e6 / rate;
-                    if (us > 3000)
+                    // 2.4 ms: above any channel (even 150% end points ~2.25 ms), below the shortest sync gap of 8-12 channel radios
+                    if (us > 2400)
                     {
                         // sync gap: learn how many channels a frame has
                         if (synced && cur.Count > 0)

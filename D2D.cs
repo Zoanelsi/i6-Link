@@ -1,4 +1,5 @@
-﻿// Minimal Direct2D + DirectWrite interop (built into Windows): GPU drawing with v-sync.
+﻿// i6 Link - SPDX-License-Identifier: GPL-3.0-or-later - authors: AUTHORS.txt
+// Minimal Direct2D + DirectWrite interop (built into Windows): GPU drawing with v-sync.
 // Only the methods the program calls are typed; other vtable slots are placeholders (_xx) that
 // keep the order. COM pointers are passed as IntPtr to avoid interface marshaling surprises.
 using System;

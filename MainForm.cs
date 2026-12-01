@@ -1,4 +1,5 @@
-﻿// Main window, drawn by the graphics card through Direct2D at the monitor's refresh rate (v-sync).
+﻿// i6 Link - SPDX-License-Identifier: GPL-3.0-or-later - authors: AUTHORS.txt
+// Main window, drawn by the graphics card through Direct2D at the monitor's refresh rate (v-sync).
 // Three layers: "static" (background, panels, grid, labels) and "text" (chips, numbers, footer) are
 // pre-rendered into GPU bitmaps and only redrawn when they change; the moving parts (dots, crosshairs,
 // bars, switches) are drawn every frame - a few dozen GPU primitives, almost no CPU.
@@ -12,7 +13,8 @@ using GColor = System.Drawing.Color;
 
 class MainForm : Form
 {
-    internal static readonly string[] ChName = { "Крен", "Тангаж", "Газ", "Рысканье", "Тумблер A", "Тумблер B", "CH7", "CH8" };
+    // channel names follow the radio's channel layout (Settings > Radio)
+    internal static string[] ChName { get { var n = new string[8]; for (int i = 0; i < 8; i++) n[i] = Program.ChannelName(i); return n; } }
 
     // palette (same as before)
     static readonly GColor Bg = GColor.FromArgb(13, 17, 34), Bg2 = GColor.FromArgb(18, 23, 46), Panel = GColor.FromArgb(24, 30, 56), Edge = GColor.FromArgb(44, 54, 92), Grid = GColor.FromArgb(36, 46, 80);
@@ -26,6 +28,52 @@ class MainForm : Form
     [DllImport("user32.dll")] static extern bool PeekMessage(out MSG m, IntPtr h, uint a, uint b, uint remove);
     [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr h; public uint m; public IntPtr w, l; public uint t; public int x, y; }
     [DllImport("dwmapi.dll")] static extern int DwmFlush();
+
+    // ---- waiting for the next refresh of the monitor the window is on (for frames that are skipped) ----
+    [StructLayout(LayoutKind.Sequential)] struct KmtOpen { public IntPtr hDc; public uint hAdapter; public uint LuidLow; public int LuidHigh; public uint Source; }
+    [StructLayout(LayoutKind.Sequential)] struct KmtWait { public uint hAdapter; public uint hDevice; public uint Source; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct MonInfo { public int cbSize; public RECT rcMonitor, rcWork; public uint flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string device; }
+    [DllImport("gdi32.dll")] static extern int D3DKMTOpenAdapterFromHdc(ref KmtOpen a);
+    [DllImport("gdi32.dll")] static extern int D3DKMTWaitForVerticalBlankEvent(ref KmtWait w);
+    [DllImport("gdi32.dll")] static extern int D3DKMTCloseAdapter(ref uint hAdapter);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfoW(IntPtr mon, ref MonInfo mi);
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateDCW(string driver, string device, string output, IntPtr init);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+    [StructLayout(LayoutKind.Sequential)] struct KmtScan { public uint hAdapter; public uint Source; [MarshalAs(UnmanagedType.U1)] public bool InVBlank; public uint ScanLine; }
+    [DllImport("gdi32.dll")] static extern int D3DKMTGetScanLine(ref KmtScan s);
+    // where the monitor is in drawing its picture: the line, or "past the end" during the refresh gap
+    long ScanPos()
+    {
+        var s = new KmtScan { hAdapter = vbWait.hAdapter, Source = vbWait.Source };
+        if (D3DKMTGetScanLine(ref s) != 0) return -1;
+        return s.InVBlank ? long.MaxValue : s.ScanLine;
+    }
+    IntPtr vbMonitor; KmtWait vbWait; bool vbOk, endCrossed = true;
+    // false if it can't wait (then every frame is drawn, as before)
+    bool WaitVBlank()
+    {
+        IntPtr mon = MonitorFromWindow(Handle, 2 /*NEAREST*/);
+        if (mon != vbMonitor)
+        {
+            if (vbOk) { uint h = vbWait.hAdapter; D3DKMTCloseAdapter(ref h); vbOk = false; }
+            vbMonitor = mon;
+            var mi = new MonInfo { cbSize = Marshal.SizeOf(typeof(MonInfo)) };
+            if (GetMonitorInfoW(mon, ref mi))
+            {
+                IntPtr dc = CreateDCW(null, mi.device, null, IntPtr.Zero);
+                if (dc != IntPtr.Zero)
+                {
+                    var o = new KmtOpen { hDc = dc };
+                    if (D3DKMTOpenAdapterFromHdc(ref o) == 0) { vbWait = new KmtWait { hAdapter = o.hAdapter, Source = o.Source }; vbOk = true; }
+                    DeleteDC(dc);
+                }
+            }
+        }
+        if (!vbOk) return false;
+        if (D3DKMTWaitForVerticalBlankEvent(ref vbWait) != 0) { vbMonitor = IntPtr.Zero; return false; }
+        return true;
+    }
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
@@ -44,7 +92,7 @@ class MainForm : Form
     DateTime coverCheck; bool covered;
     bool Covered()
     {
-        if (!covered && (DateTime.Now - coverCheck).TotalMilliseconds < 250) return false;
+        if (stayDrawn || (!covered && (DateTime.Now - coverCheck).TotalMilliseconds < 250)) return false;
         coverCheck = DateTime.Now;
         covered = false;
         if (TopMost) return false;
@@ -107,6 +155,8 @@ class MainForm : Form
             Shown += (o, e) => BeginInvoke(new Action(OpenCalibration));
         if ((!Program.WizardDone && !startHidden) || Array.IndexOf(Environment.GetCommandLineArgs(), "--wizard") >= 0)
             Shown += (o, e) => BeginInvoke(new Action(OpenWizard));
+        if (Array.IndexOf(Environment.GetCommandLineArgs(), "--settings") >= 0)
+            Shown += (o, e) => BeginInvoke(new Action(() => { try { OpenSettings(); } catch (Exception ex) { System.IO.File.WriteAllText(System.IO.Path.Combine(Program.DataDir, "settings-error.txt"), ex.ToString()); } }));
         if (Array.IndexOf(Environment.GetCommandLineArgs(), "--axes") >= 0)
             Shown += (o, e) => BeginInvoke(new Action(OpenAxes));
     }
@@ -152,14 +202,29 @@ class MainForm : Form
         MSG m;
         while (!IsDisposed && !PeekMessage(out m, IntPtr.Zero, 0, 0, 0))
         {
-            if (WindowState == FormWindowState.Minimized || !Visible || Covered()) { System.Threading.Thread.Sleep(50); continue; }
-            var t = DateTime.Now;
-            RenderFrame();
-            // EndDraw waits for the next display refresh; if the window is hidden it may not, so don't spin
-            if ((DateTime.Now - t).TotalMilliseconds < 1) DwmFlush();
+            if (WindowState == FormWindowState.Minimized || !Visible || Covered()) { System.Threading.Thread.Sleep(50); forceDraw = true; continue; }
+            double t = sw.Elapsed.TotalMilliseconds;
+            ulong c0 = Program.Debug ? Cycles() : 0;
+            bool drawn = RenderFrame(forceDraw || !canSkip || drawAll); forceDraw = false;
+            ulong c1 = Program.Debug ? Cycles() : 0;
+            // one pass per display refresh. A skipped frame (nothing changed) waits for the refresh here. A drawn one
+            // usually waits in EndDraw; if no refresh began during EndDraw (nothing was queued before it), it waits here.
+            if (!drawn) { if (!WaitVBlank()) { canSkip = false; DwmFlush(); } }
+            else if (canSkip && vbOk && !endCrossed) WaitVBlank();
+            else if (sw.Elapsed.TotalMilliseconds - t < 1) DwmFlush();   // hidden window: EndDraw may not wait, don't spin
+            if (Program.Debug) { ulong c2 = Cycles(); if (drawn) cycDraw += c1 - c0; else cycSkip += c1 - c0; cycWait += c2 - c1; }
         }
     }
-    protected override void OnPaint(PaintEventArgs e) { RenderFrame(); }
+    bool canSkip = !HasArg("--noskip");   // false if this PC can't wait for a refresh: then every frame is drawn, as before
+    static readonly bool stayDrawn = HasArg("--stay");   // test: keep drawing even when covered (for measurements)
+    static readonly bool drawAll = HasArg("--drawall");  // test: draw every frame (like moving sticks) with the new pacing
+    static bool HasArg(string a) { return Array.IndexOf(Environment.GetCommandLineArgs(), a) >= 0; }
+    bool forceDraw = true; long lastKey; int dbgDrawn, dbgText;
+    [DllImport("kernel32.dll")] static extern bool QueryThreadCycleTime(IntPtr thread, out ulong cycles);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentThread();
+    static ulong Cycles() { ulong c; QueryThreadCycleTime(GetCurrentThread(), out c); return c; }
+    ulong cycDraw, cycSkip, cycWait, cycEnd;
+    protected override void OnPaint(PaintEventArgs e) { RenderFrame(true); }
     protected override void OnPaintBackground(PaintEventArgs e) { }
 
     // ---------------- device resources ----------------
@@ -197,7 +262,7 @@ class MainForm : Form
         var hp = new HwndRenderTargetProperties { Hwnd = Handle, PixelSize = new SizeU { W = (uint)Math.Max(1, cs.Width), H = (uint)Math.Max(1, cs.Height) }, PresentOptions = 0 /* wait for v-sync */ };
         Marshal.ThrowExceptionForHR(factory.CreateHwndRenderTarget(ref rtp, ref hp, out rtPtr));
         rt = Native.As<IRenderTarget>(rtPtr);
-        rt.SetTextAntialiasMode(1);   // ClearType
+        rt.SetTextAntialiasMode(2);   // grayscale: the % numbers drawn here look exactly like the text on the cached layers
         var white = new ColorF(1, 1, 1, 1);
         rt.CreateSolidColorBrush(ref white, IntPtr.Zero, out brushPtr);
         brush = Native.As<ISolidColorBrush>(brushPtr);
@@ -341,9 +406,9 @@ class MainForm : Form
         fy = H - 18 - 34;
         calibRect = new System.Drawing.RectangleF(W - 24 - 128, fy, 128, 34);
         axesRect = new System.Drawing.RectangleF(calibRect.X - 10 - 84, fy, 84, 34);
-        float toggleW = 34 + 10 + TW("Поверх окон", 13) + 4;
-        inputRect = new System.Drawing.RectangleF(72, fy, Math.Max(180, Math.Min(330, axesRect.X - 20 - toggleW - 22 - 72)), 34);
-        toggleRect = new System.Drawing.RectangleF(inputRect.Right + 22, fy + 5, toggleW, 24);
+        float toggleW = TW(L.T("Настройки…", "Settings…"), 13) + 30;   // "toggleRect" is now the Settings button
+        toggleRect = new System.Drawing.RectangleF(axesRect.X - 10 - toggleW, fy, toggleW, 34);
+        inputRect = new System.Drawing.RectangleF(72, fy, Math.Max(180, Math.Min(330, toggleRect.X - 20 - 72)), 34);
     }
     float BarX(int i) { return 24 + (i / 3) * (colW + 32); }
     float BarY(int i) { return by + (i % 3) * 32; }
@@ -351,22 +416,30 @@ class MainForm : Form
     // ---------------- frame ----------------
     static readonly System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
     double accPrep, accDraw, accEnd, accGap, lastEnd; int accN;
-    void RenderFrame()
+    // Returns false when the frame would look exactly like the one already on screen: then nothing is drawn or
+    // presented (presenting is what costs CPU, mostly in the video driver), and the window keeps showing it.
+    bool RenderFrame(bool force)
     {
-        if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
+        if (ClientSize.Width < 2 || ClientSize.Height < 2) return false;
         double tFrame = sw.Elapsed.TotalMilliseconds;
         try
         {
-            if (!deviceOk) CreateTarget();
+            if (!deviceOk) { CreateTarget(); force = true; }
             bool alive = Program.SignalAlive;
             if (alive != lastAlive) { lastAlive = alive; staticDirty = true; }
-            if (staticDirty) { DrawStaticLayer(alive); staticDirty = false; }
+            if (staticDirty) { DrawStaticLayer(alive); staticDirty = false; force = true; }
             double t = (DateTime.Now - t0).TotalSeconds;
             int n = Program.Channels;
-            Func<int, double> P = i => i < n ? Program.Shown(i) : (i == 2 ? 0 : 0.5);
-            frames++;
-            if ((DateTime.Now - fpsT).TotalSeconds >= 0.5) { fps = frames / (DateTime.Now - fpsT).TotalSeconds; frames = 0; fpsT = DateTime.Now; if (Program.Debug) DebugLog(string.Format(CultureInfo.InvariantCulture, "fps {0:0.0}", fps)); }
-            UpdateTextLayer(alive, n, P, t);
+            Func<int, double> P = i => i < n ? Program.Shown(i) : (Program.IsThrottle(i) ? 0 : 0.5);
+            frames++;   // counts display refreshes, drawn or not: the FPS shown is how often the picture is up to date
+            if ((DateTime.Now - fpsT).TotalSeconds >= 0.5) { fps = frames / (DateTime.Now - fpsT).TotalSeconds; if (Program.Debug) { DebugLog(string.Format(CultureInfo.InvariantCulture, "fps {0:0.0} drawn {1} skip {2} text {3} vb {4} | Mcycles: drawn frames {5} (EndDraw {6}) skipped {7} waits {8}", fps, dbgDrawn, frames - dbgDrawn, dbgText, vbOk, cycDraw / 1000000, cycEnd / 1000000, cycSkip / 1000000, cycWait / 1000000)); cycDraw = cycSkip = cycWait = cycEnd = 0; } frames = 0; dbgDrawn = 0; dbgText = 0; fpsT = DateTime.Now; }
+            if (UpdateTextLayer(alive, n, P, t)) { force = true; dbgText++; }
+            // switches glide to their new position (per refresh, as before)
+            Func<double, double> stop = p => p < 0.25 ? 0 : p > 0.75 ? 1 : 0.5;
+            swA += (stop(P(4)) - swA) * 0.25; swB += (stop(P(5)) - swB) * 0.25;
+            long key = MovingKey(alive, n, P, t);
+            if (!force && key == lastKey) return false;
+            lastKey = key; dbgDrawn++;
 
             double tA = sw.Elapsed.TotalMilliseconds;
             rt.BeginDraw();
@@ -376,7 +449,14 @@ class MainForm : Form
             rt.DrawBitmap(textBmp, ref full, 1, 0, IntPtr.Zero);
             if (Program.Debug) { var dr = new RectF(300, 60, 520, 110); rt.FillRectangle(ref dr, barBrush[0]); var de = new Ellipse { P = new PointF(0, 0), RX = 26, RY = 26 }; var dm = Matrix.Translation(560, 85); rt.SetTransform(ref dm); rt.FillEllipse(ref de, glowCyan); var di = Matrix.Identity; rt.SetTransform(ref di); }
             double tB = sw.Elapsed.TotalMilliseconds;
+            ulong ce = Program.Debug ? Cycles() : 0;
+            long s1 = vbOk ? ScanPos() : -1;
             int hr = rt.EndDraw(IntPtr.Zero, IntPtr.Zero);
+            long s2 = s1 >= 0 ? ScanPos() : -1;
+            // a refresh began while EndDraw ran (the line went back, or the refresh gap started): it was paced.
+            // Unknown -> treat as paced, as before.
+            endCrossed = s1 < 0 || s2 < 0 || s2 < s1 || (s2 == long.MaxValue && s1 != long.MaxValue);
+            if (Program.Debug) cycEnd += Cycles() - ce;
             double tC = sw.Elapsed.TotalMilliseconds;
             accPrep += tA - tFrame; accDraw += tB - tA; accEnd += tC - tB; accGap += tFrame - lastEnd; lastEnd = tC; accN++;
             if (Program.Debug && accN >= 100) { DebugLog(string.Format(CultureInfo.InvariantCulture, "avg ms: gap-before-frame {0:0.00} prep {1:0.00} draw {2:0.00} EndDraw {3:0.00}", accGap / accN, accPrep / accN, accDraw / accN, accEnd / accN)); accPrep = accDraw = accEnd = accGap = 0; accN = 0; }
@@ -388,6 +468,18 @@ class MainForm : Form
             if (Program.Debug) try { System.IO.File.AppendAllText(System.IO.Path.Combine(Program.DataDir, "error.log"), "render: " + ex + "\r\n"); } catch { }
             System.Threading.Thread.Sleep(100);
         }
+        return true;
+    }
+
+    // everything that moves, rounded to what can be seen: 1/16 of a pixel for sticks and bars (this also covers
+    // the % numbers), the switch glide, the "signal OK" pulse (2/255 of its fade, 1/6 px of its radius)
+    long MovingKey(bool alive, int n, Func<int, double> P, double t)
+    {
+        long h = (alive ? 1 : 2) * 31 + n;
+        for (int i = 0; i < 6; i++) h = h * 1000003 + (long)Math.Round(P(i) * 16000);
+        h = h * 1000003 + (long)Math.Round(swA * 4096); h = h * 1000003 + (long)Math.Round(swB * 4096);
+        if (alive) { double ph = (t % 1.6) / 1.6; h = h * 1000003 + (long)(ph * 36) * 1000 + (int)(60 * (1 - ph)); }
+        return h;
     }
 
     // background, panels, grid, labels: drawn once per resize / signal change
@@ -414,10 +506,10 @@ class MainForm : Form
         Txt(t, Program.AppName, 23, Fg, 73, 12, true);
         Txt(t, "v" + Program.Version, 11, Faint, 74 + TW(Program.AppName, 23, true) + 4, 25);
 
-        StickPanel(t, left, "Газ · Рысканье");
-        StickPanel(t, right, "Тангаж · Крен");
-        Txt(t, "Тумблер A", 11, Dim, midX, left.Top + S * 0.32f + 19, false, 2, 120);
-        Txt(t, "Тумблер B", 11, Dim, midX, left.Top + S * 0.64f + 19, false, 2, 120);
+        StickPanel(t, left, L.T("Газ · Рысканье", "Throttle · Yaw"));
+        StickPanel(t, right, L.T("Тангаж · Крен", "Pitch · Roll"));
+        Txt(t, L.T("Тумблер A", "Switch A"), 11, Dim, midX, left.Top + S * 0.32f + 19, false, 2, 120);
+        Txt(t, L.T("Тумблер B", "Switch B"), 11, Dim, midX, left.Top + S * 0.64f + 19, false, 2, 120);
         for (int i = 0; i < 6; i++)
         {
             float x = BarX(i), y = BarY(i), bx = x + 128, bw = colW - 128 - 50;
@@ -428,7 +520,7 @@ class MainForm : Form
             if (i == 0 || i == 1 || i == 3) Line(t, bx + bw / 2, y + 5, bx + bw / 2, y + 21, A(Fg, 110), 1);
         }
         Line(t, 24, fy - 14, W - 24, fy - 14, A(Edge, 120), 1);
-        Txt(t, "Вход", 13, Dim, 24, fy + 8);
+        Txt(t, L.T("Вход", "Input"), 13, Dim, 24, fy + 8);
         t.EndDraw(IntPtr.Zero, IntPtr.Zero);
     }
 
@@ -448,14 +540,15 @@ class MainForm : Form
     }
 
     // chips, banner, numbers and footer controls: re-rendered only when something in them changes
-    void UpdateTextLayer(bool alive, int n, Func<int, double> P, double t)
+    // returns true when the layer was redrawn
+    bool UpdateTextLayer(bool alive, int n, Func<int, double> P, double t)
     {
         bool fs = Program.failsafe && n > 0;
         string warn = null;
-        if (!Program.vjoyOk) warn = Program.vjoyState + " — игры не увидят пульт, но стики здесь показываются.";
+        if (!Program.vjoyOk) warn = Program.vjoyState + L.T(" — игры не увидят пульт, но стики здесь показываются.", " — games won't see the radio, but the sticks are still shown here.");
         if (!alive)
         {
-            if (Program.inputOpen) warn = fs ? "Сигнал пропал: защита вернула стики в центр, газ в 0. Проверьте пульт и кабель." : "Нет сигнала с пульта: включите пульт и проверьте кабель, или выберите другой вход внизу.";
+            if (Program.inputOpen) warn = fs ? L.T("Сигнал пропал: защита вернула стики в центр, газ в 0. Проверьте пульт и кабель.", "Signal lost: failsafe centered the sticks and cut the throttle. Check the radio and the cable.") : L.T("Нет сигнала с пульта: включите пульт и проверьте кабель, или выберите другой вход внизу.", "No signal from the radio: turn it on and check the cable, or choose another input below.");
             else warn = Program.inputState;
         }
         int q = Program.SignalQuality;
@@ -464,27 +557,26 @@ class MainForm : Form
         bool fix = false;
         if (Program.vjoyOk && Program.inputOpen && inVol >= 0 && inVol < 70 && (!alive || q < 95))
         {
-            warn = (alive ? "Сигнал с помехами: " : "Нет сигнала: ") + (inVol == 0 ? "громкость этого входа в Windows выключена." : "громкость этого входа в Windows всего " + inVol + "%.");
+            warn = (alive ? L.T("Сигнал с помехами: ", "Noisy signal: ") : L.T("Нет сигнала: ", "No signal: ")) + (inVol == 0 ? L.T("громкость этого входа в Windows выключена.", "this input is muted in Windows.") : L.T("громкость этого входа в Windows всего ", "this input's Windows volume is only ") + inVol + "%.");
             fix = true;
         }
         else if (alive && q >= 0 && q < 80 && warn == null)
         {
             fix = inVol >= 0 && inVol < 100;
-            warn = "Сигнал с помехами (" + q + "%): " + (fix ? "громкость входа в Windows " + inVol + "%. Или вставьте штекер плотнее." : "вставьте штекер плотнее и проверьте кабель.");
+            warn = L.T("Сигнал с помехами (", "Noisy signal (") + q + "%): " + (fix ? L.T("громкость входа в Windows ", "input volume in Windows is ") + inVol + L.T("%. Или вставьте штекер плотнее.", "%. Or push the plug in firmly.") : L.T("вставьте штекер плотнее и проверьте кабель.", "push the plug in firmly and check the cable."));
         }
         if (warn != null) { bannerText = warn; bannerFix = fix; }
         double target = warn != null ? 1 : 0;
         if (Math.Abs(target - bannerAlpha) > 0.01) bannerAlpha += (target - bannerAlpha) * 0.2; else bannerAlpha = target;
         bool needInput = Program.SelectedInput == null;
         int ringStep = needInput ? (int)(20 * (0.5 + 0.5 * Math.Sin(t * 4))) : -1;
-        var pct = new int[6];
-        for (int i = 0; i < 6; i++) pct[i] = (int)Math.Round(P(i) * 100);
 
-        string sig = q + string.Format(CultureInfo.InvariantCulture, "{0}|{1}|{2}|{3:0}|{4:0}|{5:0}|{6}|{7:0.00}|{8}{9}{10}|{11}|{12}|{13}|{14:0}|{15}|{16}",
+        // the % numbers are drawn with the moving parts, so moving the sticks doesn't redraw this whole layer
+        string sig = q + string.Format(CultureInfo.InvariantCulture, "{0}|{1}|{2}|{3:0}|{4:0}|{5:0}|{6}|{7:0.00}|{8}{9}{10}|{11}|{12}|{13}|{14:0}|{15}",
             alive, Program.vjoyOk, Program.inputOpen ? Program.currentInputName : "", Program.PpmHz, Program.VJoyHz, Program.AudioLatency,
-            bannerText + bannerFix + hoverFix, bannerAlpha, hoverInput, hoverToggle, hoverCalib.ToString() + hoverAxes, TopMost, needInput, ringStep, fps, n, string.Join(",", pct));
+            bannerText + bannerFix + hoverFix, bannerAlpha, hoverInput, hoverToggle, hoverCalib.ToString() + hoverAxes, TopMost, needInput, ringStep, fps, n);
         fixShown = bannerFix && bannerAlpha > 0.5;
-        if (sig == textSig) return;
+        if (sig == textSig) return false;
         textSig = sig;
 
         var g = textRt;
@@ -496,11 +588,11 @@ class MainForm : Form
         Txt(g, "FS-i6  →  vJoy" + (Program.inputOpen && cur != "" ? "   ·   " + cur : ""), 12, Dim, 77, 44);
 
         float cx = W - 24;
-        cx = Chip(g, cx, 22, Program.vjoyOk ? "vJoy" : "vJoy: нет", Program.vjoyOk ? Good : Bad);
-        cx = Chip(g, cx, 22, alive && Program.AudioLatency >= 0 ? string.Format(CultureInfo.InvariantCulture, "звук {0:0} мс", Program.AudioLatency) : "звук —", alive ? Cyan : Dim);
-        cx = Chip(g, cx, 22, alive ? string.Format(CultureInfo.InvariantCulture, "{0:0} → {1:0} Гц", Program.PpmHz, Program.VJoyHz) : "— Гц", alive ? Cyan : Dim);
+        cx = Chip(g, cx, 22, Program.vjoyOk ? "vJoy" : L.T("vJoy: нет", "vJoy: none"), Program.vjoyOk ? Good : Bad);
+        cx = Chip(g, cx, 22, alive && Program.AudioLatency >= 0 ? string.Format(CultureInfo.InvariantCulture, L.T("звук {0:0} мс", "audio {0:0} ms"), Program.AudioLatency) : L.T("звук —", "audio —"), alive ? Cyan : Dim);
+        cx = Chip(g, cx, 22, alive ? string.Format(CultureInfo.InvariantCulture, L.T("{0:0} → {1:0} Гц", "{0:0} → {1:0} Hz"), Program.PpmHz, Program.VJoyHz) : L.T("— Гц", "— Hz"), alive ? Cyan : Dim);
         GColor qc = q >= 95 || q < 0 ? Good : q >= 80 ? Warn : Bad;
-        cx = Chip(g, cx, 22, alive ? (q >= 0 ? "Сигнал " + q + "%" : "Сигнал OK") : "Нет сигнала", alive ? qc : Bad);
+        cx = Chip(g, cx, 22, alive ? (q >= 0 ? L.T("Сигнал ", "Signal ") + q + "%" : L.T("Сигнал OK", "Signal OK")) : L.T("Нет сигнала", "No signal"), alive ? qc : Bad);
         pulseX = cx + 8 + 13; pulseY = 22 + 13;
         if (bannerAlpha > 0.02)
         {
@@ -515,19 +607,10 @@ class MainForm : Form
                 fixRect = new System.Drawing.RectangleF(bx + bw - 6 - 138, byy + 5, 138, bh - 10);
                 FillRR(g, fixRect.X, fixRect.Y, fixRect.Width, fixRect.Height, 6, A(Warn, a * (hoverFix ? 90 : 55) / 255));
                 DrawRR(g, fixRect.X, fixRect.Y, fixRect.Width, fixRect.Height, 6, A(Warn, a * 170 / 255), 1);
-                Txt(g, "Поставить 100%", 13, A(Fg, a), fixRect.X + fixRect.Width / 2, byy + 8, true, 2);
+                Txt(g, L.T("Поставить 100%", "Set to 100%"), 13, A(Fg, a), fixRect.X + fixRect.Width / 2, byy + 8, true, 2);
                 tw -= fixRect.Width + 10;
             }
             Txt(g, bannerText, 13, A(Warn, a), bx + 14, byy + 8, false, 0, tw);
-        }
-
-        // numbers under the sticks and next to the bars
-        Txt(g, alive ? "газ " + pct[2] + "%   рыск. " + pct[3] + "%" : "газ —   рыск. —", 13, Dim, left.Right - 2, left.Bottom + 9, false, 1);
-        Txt(g, alive ? "танг. " + pct[1] + "%   крен " + pct[0] + "%" : "танг. —   крен —", 13, Dim, right.Right - 2, right.Bottom + 9, false, 1);
-        for (int i = 0; i < 6; i++)
-        {
-            bool on = alive && i < n;
-            Txt(g, on ? pct[i] + "%" : "—", 13, on ? Fg : Dim, BarX(i) + colW, BarY(i) + 2, true, 1);
         }
 
         // input box
@@ -535,31 +618,30 @@ class MainForm : Form
         GColor ring = needInput ? Mix(Edge, Orange, ringStep / 20.0) : (hoverInput ? Cyan : alive ? AccentEdge : Edge);
         FillRR(g, ir.X, ir.Y, ir.Width, ir.Height, 8, hoverInput ? GColor.FromArgb(30, 38, 70) : Panel);
         DrawRR(g, ir.X, ir.Y, ir.Width, ir.Height, 8, ring, needInput ? 1.6f : 1.2f);
-        string name = needInput ? "— не выбрано —" : (Program.currentInputName != "" ? Program.currentInputName : "(выбранный вход не подключён)");
+        string name = needInput ? L.T("— не выбрано —", "— not selected —") : (Program.currentInputName != "" ? Program.currentInputName : L.T("(выбранный вход не подключён)", "(selected input is not connected)"));
         FillCircle(g, ir.X + 14, ir.Y + ir.Height / 2, 3.5f, needInput ? Faint : alive ? Good : Dim);
         Txt(g, name, 13, needInput ? Dim : Fg, ir.X + 26, ir.Y + 8, false, 0, ir.Width - 52);
         GColor chev = hoverInput ? Fg : Dim;
         float ax = ir.Right - 18, ay = ir.Y + ir.Height / 2;
         Line(g, ax - 4, ay + 2, ax, ay - 2, chev, 1.6f); Line(g, ax, ay - 2, ax + 4, ay + 2, chev, 1.6f);
 
-        // "always on top" toggle
-        float tx = toggleRect.X, ty = fy + 8;
-        bool on2 = TopMost;
-        FillRR(g, tx, ty, 34, 18, 9, on2 ? AccentHover : Panel);
-        DrawRR(g, tx, ty, 34, 18, 9, on2 ? GColor.FromArgb(0, 170, 200) : (hoverToggle ? Dim : Edge), 1.2f);
-        FillCircle(g, on2 ? tx + 25 : tx + 9, ty + 9, 7, on2 ? GColor.White : Dim);
-        Txt(g, "Поверх окон", 13, hoverToggle ? Fg : Dim, tx + 44, fy + 7);
+        // settings button
+        var sr = toggleRect;
+        FillRR(g, sr.X, sr.Y, sr.Width, sr.Height, 7, hoverToggle ? GColor.FromArgb(38, 48, 86) : Panel);
+        DrawRR(g, sr.X, sr.Y, sr.Width, sr.Height, 7, hoverToggle ? Dim : Edge, 1);
+        Txt(g, L.T("Настройки…", "Settings…"), 13, Fg, sr.X + sr.Width / 2, sr.Y + 8, false, 2, sr.Width);
 
         // axes and calibration buttons
         var ar = axesRect;
         FillRR(g, ar.X, ar.Y, ar.Width, ar.Height, 7, hoverAxes ? GColor.FromArgb(38, 48, 86) : Panel);
         DrawRR(g, ar.X, ar.Y, ar.Width, ar.Height, 7, hoverAxes ? Dim : Edge, 1);
-        Txt(g, "Оси…", 13, Fg, ar.X + ar.Width / 2, ar.Y + 8, false, 2, ar.Width);
+        Txt(g, L.T("Оси…", "Axes…"), 13, Fg, ar.X + ar.Width / 2, ar.Y + 8, false, 2, ar.Width);
         var cr = calibRect;
         FillRR(g, cr.X, cr.Y, cr.Width, cr.Height, 7, hoverCalib ? AccentHover : AccentBg);
         DrawRR(g, cr.X, cr.Y, cr.Width, cr.Height, 7, AccentEdge, 1);
-        Txt(g, "Калибровка…", 13, Fg, cr.X + cr.Width / 2, cr.Y + 8, false, 2, cr.Width);
+        Txt(g, L.T("Калибровка…", "Calibration…"), 13, Fg, cr.X + cr.Width / 2, cr.Y + 8, false, 2, cr.Width);
         g.EndDraw(IntPtr.Zero, IntPtr.Zero);
+        return true;
     }
     float pulseX, pulseY;
 
@@ -583,14 +665,23 @@ class MainForm : Form
             double ph = (t % 1.6) / 1.6;
             FillCircle(rt, pulseX, pulseY, (float)(3 + 6 * ph), A(Good, (int)(120 * (1 - ph))));
         }
-        Stick(left, P(3), P(2), alive, t);
-        Stick(right, P(0), P(1), alive, t);
+        Stick(left, P(Program.YawCh), P(Program.ThrCh), alive, t);
+        Stick(right, P(Program.RollCh), P(Program.PitchCh), alive, t);
 
-        // switches snap to 3 stops (down / middle / up), so a 3-position switch shows its middle too
-        Func<double, double> stop = p => p < 0.25 ? 0 : p > 0.75 ? 1 : 0.5;
-        swA += (stop(P(4)) - swA) * 0.25; swB += (stop(P(5)) - swB) * 0.25;
+        // switches snap to 3 stops (down / middle / up), so a 3-position switch shows its middle too (glide: RenderFrame)
         Switch(midX, left.Top + S * 0.32f, swA, alive && n > 4);
         Switch(midX, left.Top + S * 0.64f, swB, alive && n > 5);
+
+        // numbers under the sticks and next to the bars (grayscale text, as on the cached layers)
+        var pct = new int[6];
+        for (int i = 0; i < 6; i++) pct[i] = (int)Math.Round(P(i) * 100);
+        Txt(rt, alive ? L.T("газ ", "thr ") + pct[Program.ThrCh] + L.T("%   рыск. ", "%   yaw ") + pct[Program.YawCh] + "%" : L.T("газ —   рыск. —", "thr —   yaw —"), 13, Dim, left.Right - 2, left.Bottom + 9, false, 1);
+        Txt(rt, alive ? L.T("танг. ", "pitch ") + pct[Program.PitchCh] + L.T("%   крен ", "%   roll ") + pct[Program.RollCh] + "%" : L.T("танг. —   крен —", "pitch —   roll —"), 13, Dim, right.Right - 2, right.Bottom + 9, false, 1);
+        for (int i = 0; i < 6; i++)
+        {
+            bool on = alive && i < n;
+            Txt(rt, on ? pct[i] + "%" : "—", 13, on ? Fg : Dim, BarX(i) + colW, BarY(i) + 2, true, 1);
+        }
 
         for (int i = 0; i < 6; i++)
         {
@@ -665,7 +756,7 @@ class MainForm : Form
         if (e.Button == MouseButtons.Left)
         {
             if (fixShown && fixRect.Contains(x, y)) { WasapiCapture.SetVolume(Program.currentInputId, 100); inVol = WasapiCapture.GetVolume(Program.currentInputId); }
-            else if (toggleRect.Contains(x, y)) { TopMost = !TopMost; Program.AlwaysOnTop = TopMost; Program.SaveSettings(); }
+            else if (toggleRect.Contains(x, y)) OpenSettings();
             else if (calibRect.Contains(x, y)) OpenCalibration();
             else if (axesRect.Contains(x, y)) OpenAxes();            else if (inputRect.Contains(x, y)) OpenInputList();
         }
@@ -673,6 +764,8 @@ class MainForm : Form
     }
 
     void OpenCalibration() { using (var f = new CalibForm()) f.ShowDialog(this); staticDirty = true; }
+    internal void MarkDirty() { staticDirty = true; }
+    void OpenSettings() { hoverToggle = false; using (var f = new SettingsForm(this)) f.ShowDialog(this); staticDirty = true; }
     internal void OpenWizard()
     {
         if (OwnedForms.Length > 0) return;   // another dialog is open
@@ -685,7 +778,7 @@ class MainForm : Form
     void OpenInputList()
     {
         inputMenu.Items.Clear();
-        var items = new List<WasapiCapture.Dev> { new WasapiCapture.Dev { Id = null, Name = "— не выбрано —" } };
+        var items = new List<WasapiCapture.Dev> { new WasapiCapture.Dev { Id = null, Name = L.T("— не выбрано —", "— not selected —") } };
         items.AddRange(Program.Devices());
         string sel = Program.SelectedInput;
         foreach (var d in items)

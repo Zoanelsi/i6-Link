@@ -1,4 +1,5 @@
-﻿// Audio input through WASAPI (shared mode, low latency): lists recording inputs and captures one of them.
+﻿// i6 Link - SPDX-License-Identifier: GPL-3.0-or-later - authors: AUTHORS.txt
+// Audio input through WASAPI (shared mode, low latency): lists recording inputs and captures one of them.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -220,7 +221,7 @@ class WasapiCapture
             if (client3.GetSharedModeEnginePeriod(fmt, out def, out fund, out min, out max) == 0)
             {
                 hr = client3.InitializeSharedAudioStream(EVENTCALLBACK, min, fmt, IntPtr.Zero);
-                if (hr == 0) { EnginePeriodMs = min * 1000.0 / Rate; Mode = "WASAPI низкая задержка"; }
+                if (hr == 0) { EnginePeriodMs = min * 1000.0 / Rate; Mode = L.T("WASAPI низкая задержка", "WASAPI low latency"); }
             }
             if (hr != 0) { hr = client3.Initialize(0, EVENTCALLBACK, 0, 0, fmt, IntPtr.Zero); Mode = "WASAPI"; }
         }
@@ -253,14 +254,15 @@ class WasapiCapture
             else if (IsFloat && Bits == 32)
                 for (int i = 0; i < frames; i++) { float f = ReadFloat(data, i * BlockAlign); int v = (int)(f * 32767); conv[i] = (short)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
             else if (Bits == 16)
-                for (int i = 0; i < frames; i++) conv[i] = Marshal.ReadInt16(data, i * BlockAlign);
+                for (int i = 0; i < frames; i++) conv[i] = ReadShort(data, i * BlockAlign);
             else if (Bits == 24 || Bits == 32)
-                for (int i = 0; i < frames; i++) conv[i] = Marshal.ReadInt16(data, i * BlockAlign + Bits / 8 - 2);
+                for (int i = 0; i < frames; i++) conv[i] = ReadShort(data, i * BlockAlign + Bits / 8 - 2);
             cap.ReleaseBuffer(frames);
             onData(conv, frames, qpc / 1e7); // qpc is in 100 ns units
         }
     }
     static unsafe float ReadFloat(IntPtr p, int off) { return *(float*)((byte*)p + off); }
+    static unsafe short ReadShort(IntPtr p, int off) { return *(short*)((byte*)p + off); }
 
     public void Stop() { try { if (client3 != null) client3.Stop(); else client.Stop(); } catch { } }
 }

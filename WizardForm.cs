@@ -1,3 +1,4 @@
+﻿// i6 Link - SPDX-License-Identifier: GPL-3.0-or-later - authors: AUTHORS.txt
 // First-run wizard: connect the cable, find the input with the radio's signal, calibrate, done.
 using System;
 using System.Drawing;
@@ -13,7 +14,7 @@ class WizardForm : Form
 
     public WizardForm()
     {
-        Text = "Настройка FlySky FPV";
+        Text = L.T("Настройка i6 Link", "i6 Link setup");
         FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false; ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleDimensions = new SizeF(96f, 96f); AutoScaleMode = AutoScaleMode.Dpi;
@@ -51,39 +52,39 @@ class WizardForm : Form
         page = p;
         status.Text = ""; status.ForeColor = Theme.Dim;
         back.Visible = p > 0 && p < 3; extra.Visible = false; next.Enabled = true;
-        step.Text = p == 0 ? "" : "Шаг " + p + " из 3";
+        step.Text = p == 0 ? "" : L.T("Шаг ", "Step ") + p + L.T(" из 3", " of 3");
         switch (p)
         {
             case 0:
-                title.Text = "Добро пожаловать в FlySky FPV";
-                body.Text = "Программа превращает пульт FlySky FS-i6 в джойстик для FPV-симуляторов.\n\n" +
-                            "Настройка займёт пару минут: найдём вход, к которому подключён пульт, и откалибруем стики.";
-                next.Text = "Начать"; back.Visible = true; back.Text = "Пропустить";
+                title.Text = L.T("Добро пожаловать в i6 Link", "Welcome to i6 Link");
+                body.Text = L.T("Программа превращает пульт FlySky FS-i6 в джойстик для FPV-симуляторов.\n\n", "This program turns your FlySky FS-i6 radio into a joystick for FPV simulators.\n\n") +
+                            L.T("Настройка займёт пару минут: найдём вход, к которому подключён пульт, и откалибруем стики.", "Setup takes a couple of minutes: we'll find the input the radio is plugged into and calibrate the sticks.");
+                next.Text = L.T("Начать", "Start"); back.Visible = true; back.Text = L.T("Пропустить", "Skip");
                 break;
             case 1:
-                title.Text = "Подключите пульт";
-                body.Text = "1. Вставьте кабель в тренерский разъём на задней стороне пульта.\n" +
-                            "2. Другой конец — в микрофонный вход компьютера (или USB-звуковой карты).\n" +
-                            "3. Включите пульт.\n\nЗатем нажмите «Найти пульт»: программа сама проверит все входы.";
-                next.Text = "Далее"; back.Text = "Назад";
-                extra.Text = "Найти пульт"; extra.Visible = true; Theme.StyleButton(extra, !found);
+                title.Text = L.T("Подключите пульт", "Connect the radio");
+                body.Text = L.T("1. Вставьте кабель в тренерский разъём на задней стороне пульта.\n", "1. Plug the cable into the trainer port on the back of the radio.\n") +
+                            L.T("2. Другой конец — в микрофонный вход компьютера (или USB-звуковой карты).\n", "2. Plug the other end into the computer's microphone input (or a USB sound card).\n") +
+                            L.T("3. Включите пульт.\n\nЗатем нажмите «Найти пульт»: программа сама проверит все входы.", "3. Turn on the radio.\n\nThen press “Find radio”: the program checks all inputs by itself.");
+                next.Text = L.T("Далее", "Next"); back.Text = L.T("Назад", "Back");
+                extra.Text = L.T("Найти пульт", "Find radio"); extra.Visible = true; Theme.StyleButton(extra, !found);
                 next.Enabled = found;
-                if (found) Say("Пульт найден: " + Program.currentInputName, Theme.Good);
-                else if (Program.SelectedInput != null && Program.SignalAlive) { found = true; next.Enabled = true; Say("Пульт уже подключён: " + Program.currentInputName, Theme.Good); }
+                if (found) Say(L.T("Пульт найден: ", "Radio found: ") + Program.currentInputName, Theme.Good);
+                else if (Program.SelectedInput != null && Program.SignalAlive) { found = true; next.Enabled = true; Say(L.T("Пульт уже подключён: ", "Radio already connected: ") + Program.currentInputName, Theme.Good); }
                 break;
             case 2:
-                title.Text = "Калибровка стиков";
-                body.Text = "Калибровка нужна, чтобы стики работали на весь ход, а центр был точно в центре. Это около минуты: " +
-                            "программа подскажет, что делать.\n\nЕсли пульт уже откалиброван, этот шаг можно пропустить.";
-                next.Text = "Пропустить"; back.Text = "Назад";
-                extra.Text = "Откалибровать"; extra.Visible = true; Theme.StyleButton(extra, true);
+                title.Text = L.T("Калибровка стиков", "Stick calibration");
+                body.Text = L.T("Калибровка нужна, чтобы стики работали на весь ход, а центр был точно в центре. Это около минуты: ", "Calibration makes the sticks use their full travel with the center exactly in the middle. It takes about a minute: ") +
+                            L.T("программа подскажет, что делать.\n\nЕсли пульт уже откалиброван, этот шаг можно пропустить.", "the program tells you what to do.\n\nIf the radio is already calibrated, you can skip this step.");
+                next.Text = L.T("Пропустить", "Skip"); back.Text = L.T("Назад", "Back");
+                extra.Text = L.T("Откалибровать", "Calibrate"); extra.Visible = true; Theme.StyleButton(extra, true);
                 break;
             case 3:
-                title.Text = "Готово!";
-                body.Text = "В игре откройте настройки управления, выберите джойстик «" + Brand.DeviceName + "» и назначьте оси, двигая стики.\n\n" +
-                            "Окно программы можно свернуть: она продолжит работать в трее рядом с часами.\n" +
-                            "Этот мастер всегда можно открыть снова через значок в трее.";
-                next.Text = "Готово";
+                title.Text = L.T("Готово!", "Done!");
+                body.Text = L.T("В игре откройте настройки управления, выберите джойстик «", "In the game, open the control settings, choose the “") + Brand.DeviceName + L.T("» и назначьте оси, двигая стики.\n\n", "” joystick and assign the axes by moving the sticks.\n\n") +
+                            L.T("Окно программы можно свернуть: она продолжит работать в трее рядом с часами.\n", "You can minimize the window: the program keeps running in the tray next to the clock.\n") +
+                            L.T("Этот мастер всегда можно открыть снова через значок в трее.", "You can open this wizard again any time from the tray icon.");
+                next.Text = L.T("Готово", "Done");
                 break;
         }
     }
@@ -121,7 +122,7 @@ class WizardForm : Form
             foreach (var d in devs)
             {
                 var dev = d;
-                BeginInvoke((Action)(() => Say("Проверяю: " + dev.Name + "…", Theme.Dim)));
+                BeginInvoke((Action)(() => Say(L.T("Проверяю: ", "Checking: ") + dev.Name + "…", Theme.Dim)));
                 if (Program.SelectedInput != d.Id) Program.SelectedInput = d.Id;
                 Thread.Sleep(600);   // let the old input's last frame expire
                 for (int t = 0; t < 20 && hit == null; t++)
@@ -142,8 +143,8 @@ class WizardForm : Form
             {
                 scanning = false; extra.Enabled = back.Enabled = true;
                 found = hit != null; next.Enabled = found; Theme.StyleButton(extra, !found);
-                if (found) Say("Пульт найден: " + Program.currentInputName + (raised ? "\nГромкость этого входа была " + vol + "%, поставил 100%." : ""), Theme.Good);
-                else Say("Сигнал не найден. Проверьте, что пульт включён, а кабель вставлен в микрофонный вход, и нажмите «Найти пульт» ещё раз.", Theme.Bad);
+                if (found) Say(L.T("Пульт найден: ", "Radio found: ") + Program.currentInputName + (raised ? L.T("\nГромкость этого входа была ", "\nThis input's volume was ") + vol + L.T("%, поставил 100%.", "%, set it to 100%.") : ""), Theme.Good);
+                else Say(L.T("Сигнал не найден. Проверьте, что пульт включён, а кабель вставлен в микрофонный вход, и нажмите «Найти пульт» ещё раз.", "No signal found. Make sure the radio is on and the cable is in the microphone input, then press “Find radio” again."), Theme.Bad);
             }));
         }) { IsBackground = true }.Start();
     }

@@ -1,4 +1,5 @@
-﻿// Colors and helpers for the WinForms calibration window (GDI+).
+﻿// i6 Link - SPDX-License-Identifier: GPL-3.0-or-later - authors: AUTHORS.txt
+// Colors and helpers for the WinForms calibration window (GDI+).
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
