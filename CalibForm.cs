@@ -43,7 +43,7 @@ class CalibForm : Form
         cancel.Click += (o, e) => Close();
         Controls.Add(next); Controls.Add(back); Controls.Add(cancel);
 
-        HandleCreated += (o, e) => Theme.DarkTitleBar(Handle);
+        Theme.DarkTitleBar(Handle);   // the handle already exists (CreateGraphics above made it)
         Program.calibrating = true;
         timer.Interval = 15; timer.Tick += (o, e) => Tick(); timer.Start();
         EnterStep();

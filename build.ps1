@@ -2,8 +2,8 @@
 param([switch]$Install)
 Set-Location $PSScriptRoot
 $fw = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
-& "$fw\csc.exe" /nologo /target:winexe /platform:x64 /optimize /unsafe /win32icon:fpv.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll `
-  /out:FlySkyPPM.exe Engine.cs Audio.cs Ppm.cs VJoy.cs D2D.cs MainForm.cs CalibForm.cs Theme.cs AssemblyInfo.cs
+& "$fw\csc.exe" /nologo /codepage:65001 /target:winexe /platform:x64 /optimize /unsafe /win32icon:fpv.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+  /out:FlySkyPPM.exe Engine.cs Audio.cs Ppm.cs VJoy.cs D2D.cs MainForm.cs CalibForm.cs AxesForm.cs WizardForm.cs Tray.cs Brand.cs Theme.cs AssemblyInfo.cs
 if ($LASTEXITCODE) { throw "build failed" }
 if ($Install) {
     $dst = Join-Path $env:LOCALAPPDATA 'Programs\FlySky FPV'

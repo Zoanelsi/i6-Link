@@ -90,6 +90,23 @@ interface IAudioCaptureClient
     int GetNextPacketSize(out int frames);
 }
 [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorCom { }
+[ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolume
+{
+    int RegisterControlChangeNotify(IntPtr notify);
+    int UnregisterControlChangeNotify(IntPtr notify);
+    int GetChannelCount(out int count);
+    int SetMasterVolumeLevel(float db, ref Guid ctx);
+    int SetMasterVolumeLevelScalar(float level, ref Guid ctx);
+    int GetMasterVolumeLevel(out float db);
+    int GetMasterVolumeLevelScalar(out float level);
+    int SetChannelVolumeLevel(int ch, float db, ref Guid ctx);
+    int SetChannelVolumeLevelScalar(int ch, float level, ref Guid ctx);
+    int GetChannelVolumeLevel(int ch, out float db);
+    int GetChannelVolumeLevelScalar(int ch, out float level);
+    int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid ctx);
+    int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+}
 
 class WasapiCapture
 {
@@ -123,6 +140,39 @@ class WasapiCapture
         }
         catch { }
         return res;
+    }
+
+    // Windows volume of a recording input (the slider in Sound settings): 0..100, or -1 if unknown; muted counts as 0
+    public static int GetVolume(string id)
+    {
+        try
+        {
+            var v = EndpointVolume(id); if (v == null) return -1;
+            bool mute; float lv;
+            if (v.GetMute(out mute) != 0 || v.GetMasterVolumeLevelScalar(out lv) != 0) return -1;
+            return mute ? 0 : (int)Math.Round(lv * 100);
+        }
+        catch { return -1; }
+    }
+    public static bool SetVolume(string id, int percent)
+    {
+        try
+        {
+            var v = EndpointVolume(id); if (v == null) return false;
+            var ctx = Guid.Empty;
+            v.SetMute(false, ref ctx);
+            return v.SetMasterVolumeLevelScalar(percent / 100f, ref ctx) == 0;
+        }
+        catch { return false; }
+    }
+    static IAudioEndpointVolume EndpointVolume(string id)
+    {
+        if (string.IsNullOrEmpty(id)) return null;
+        var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+        IMMDevice dev; if (en.GetDevice(id, out dev) != 0 || dev == null) return null;
+        var iid = typeof(IAudioEndpointVolume).GUID; object o;
+        if (dev.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) return null;
+        return (IAudioEndpointVolume)o;
     }
 
     static string Name(IMMDevice d)

@@ -7,7 +7,12 @@ using System.Windows.Forms;
 static class Theme
 {
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int val, int size);
-    public static void DarkTitleBar(IntPtr h) { int on = 1; try { DwmSetWindowAttribute(h, 20, ref on, 4); } catch { } }
+    // dark mode title bar, plus an explicit caption color (Windows 11) matching the window background
+    public static void DarkTitleBar(IntPtr h)
+    {
+        int on = 1, cap = 0x00221109 /* Bg, 0x00BBGGRR */, text = 0x00F7EAE4 /* Fg */;
+        try { DwmSetWindowAttribute(h, 20, ref on, 4); DwmSetWindowAttribute(h, 35, ref cap, 4); DwmSetWindowAttribute(h, 36, ref text, 4); } catch { }
+    }
 
     public static readonly Color Bg = Color.FromArgb(13, 17, 34), Bg2 = Color.FromArgb(18, 23, 46);
     public static readonly Color Panel = Color.FromArgb(24, 30, 56), PanelHi = Color.FromArgb(30, 38, 70), Edge = Color.FromArgb(44, 54, 92);
