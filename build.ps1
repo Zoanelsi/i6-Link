@@ -1,8 +1,9 @@
 ﻿# Builds FlySkyPPM.exe (and optionally installs it into %LOCALAPPDATA%\Programs\FlySky FPV)
 param([switch]$Install)
 Set-Location $PSScriptRoot
-$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-& $csc /nologo /target:winexe /platform:x64 /optimize /unsafe /win32icon:fpv.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:FlySkyPPM.exe Engine.cs Audio.cs Ppm.cs VJoy.cs MainForm.cs CalibForm.cs AssemblyInfo.cs
+$fw = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
+& "$fw\csc.exe" /nologo /target:winexe /platform:x64 /optimize /unsafe /win32icon:fpv.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+  /out:FlySkyPPM.exe Engine.cs Audio.cs Ppm.cs VJoy.cs D2D.cs MainForm.cs CalibForm.cs Theme.cs AssemblyInfo.cs
 if ($LASTEXITCODE) { throw "build failed" }
 if ($Install) {
     $dst = Join-Path $env:LOCALAPPDATA 'Programs\FlySky FPV'
@@ -12,4 +13,3 @@ if ($Install) {
     Start-Process "$dst\FlySkyPPM.exe" -WorkingDirectory $dst
     "installed to $dst"
 }
-

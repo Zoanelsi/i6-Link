@@ -27,7 +27,7 @@ class OneEuro
 }
 
 // last ~2 s of values, for measuring how much an axis trembles
-class Window
+class JitterWindow
 {
     readonly double[] buf = new double[100]; int n, pos;
     public void Add(double v) { buf[pos] = v; pos = (pos + 1) % buf.Length; if (n < buf.Length) n++; }

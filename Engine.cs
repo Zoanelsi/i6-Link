@@ -3,7 +3,7 @@
 // drives vJoy device 1 with full 0..100% travel on every axis.
 //
 // Files: Engine.cs (startup, processing, output), Audio.cs (WASAPI capture), Ppm.cs (decoder, filters),
-//        VJoy.cs (driver interface), MainForm.cs (main window), CalibForm.cs (calibration wizard).
+//        VJoy.cs (driver interface), MainForm.cs + D2D.cs (main window, Direct2D), CalibForm.cs + Theme.cs (calibration wizard).
 // Build: build.ps1   (csc from .NET Framework 4, C# 5)
 // Flags: --test (5 s console check), --sim (filter simulation), --debug (stats.txt + trace black box), --reset
 using System;
@@ -45,8 +45,8 @@ class Program
     static OneEuro[] filt = new OneEuro[MAXCH];
     static double[] held = new double[MAXCH], lastGood = new double[MAXCH], pendingJump = new double[MAXCH];
     static int[] seen = new int[MAXCH];
-    static Window[] jitter = NewWindows(), rawJitter = NewWindows();
-    static Window[] NewWindows() { var w = new Window[MAXCH]; for (int i = 0; i < MAXCH; i++) w[i] = new Window(); return w; }
+    static JitterWindow[] jitter = NewWindows(), rawJitter = NewWindows();
+    static JitterWindow[] NewWindows() { var w = new JitterWindow[MAXCH]; for (int i = 0; i < MAXCH; i++) w[i] = new JitterWindow(); return w; }
     static double[] outPct = new double[MAXCH], rawUs = new double[MAXCH];
     static int nCh = 0, goodFrames = 0, badFrames = 0, glitches = 0;
     static bool[] axisOk = new bool[MAXCH];
@@ -122,7 +122,7 @@ class Program
             return 0;
         }
 
-        try { SetProcessDPIAware(); } catch { }   // sharp text on 125%/150% screens (the window scales itself)
+        try { SetProcessDPIAware(); } catch { }   // sharp at 125%/150% (the window scales itself)
         System.Windows.Forms.Application.EnableVisualStyles();
         System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
         System.Windows.Forms.Application.SetUnhandledExceptionMode(System.Windows.Forms.UnhandledExceptionMode.CatchException);
@@ -130,7 +130,7 @@ class Program
         AppDomain.CurrentDomain.UnhandledException += (s, e) => Crash(e.ExceptionObject as Exception, false);
         var engine = new Thread(() => { try { Engine(); } catch (Exception ex) { Crash(ex, false); } }) { IsBackground = true, Priority = ThreadPriority.AboveNormal };
         engine.Start();
-        System.Windows.Forms.Application.Run(new MainForm());
+        System.Windows.Forms.Application.Run(new MainForm());   // drawn by the graphics card (Direct2D)
         running = false;
         engine.Join(1000);
         outThread.Join(300);
