@@ -65,7 +65,9 @@ and the commit history.
 
 ## Support
 
-This is a hobby project, provided as is, without guarantees. Bug reports are welcome, but fixes may take time.
+This is a hobby project, provided as is, without guarantees. **Use at your own risk.**
+The installer adds the vJoy driver; you can remove everything via Windows Settings → Apps.
+Bug reports are welcome, but fixes may take time.
 
 ## Authors and license
 
